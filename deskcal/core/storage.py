@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
+from .calendar_metadata import CalendarMetadata
 from .models import DatedTask, FloatingTask
 
 APP_DIR_NAME = "DeskCal"
@@ -251,29 +252,31 @@ class TaskStore:
 
     def __init__(self, file_path: Optional[Path] = None):
         self.file_path = file_path or get_tasks_file()
+        self.calendar_path = self.file_path.with_name("calendar_metadata.json")
+        self.calendar = CalendarMetadata()
         self.dated_tasks: dict[str, DatedTask] = {}
         self.floating_tasks: dict[str, FloatingTask] = {}
 
     def load(self) -> None:
-        self.dated_tasks = {}
-        self.floating_tasks = {}
-        if not self.file_path.exists():
-            return
-        with open(self.file_path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-        for item in raw.get("dated_tasks", []):
-            task = DatedTask.from_dict(item)
-            self.dated_tasks[task.id] = task
-        for item in raw.get("floating_tasks", []):
-            task = FloatingTask.from_dict(item)
-            self.floating_tasks[task.id] = task
+        self.load_tasks_payload(json.loads(self.file_path.read_text(encoding="utf-8")) if self.file_path.exists() else {})
+        metadata = json.loads(self.calendar_path.read_text(encoding="utf-8")) if self.calendar_path.exists() else {}
+        self.calendar = CalendarMetadata(metadata)
 
-    def save(self) -> None:
-        payload = {
+    def load_tasks_payload(self, payload: dict) -> None:
+        self.dated_tasks = {item["id"]: DatedTask.from_dict(item) for item in payload.get("dated_tasks", [])}
+        self.floating_tasks = {item["id"]: FloatingTask.from_dict(item) for item in payload.get("floating_tasks", [])}
+
+    def tasks_payload(self) -> dict:
+        return {
             "dated_tasks": [t.to_dict() for t in self.dated_tasks.values()],
             "floating_tasks": [t.to_dict() for t in self.floating_tasks.values()],
         }
-        atomic_write_json(self.file_path, payload)
+
+    def save(self) -> None:
+        atomic_write_json(self.file_path, self.tasks_payload())
+
+    def save_calendar(self) -> None:
+        atomic_write_json(self.calendar_path, self.calendar.to_dict())
 
     def add_dated_task(self, task: DatedTask) -> None:
         self.dated_tasks[task.id] = task

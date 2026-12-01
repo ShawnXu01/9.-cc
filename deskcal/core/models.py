@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 from enum import Enum
 from typing import Optional
 
 
 class Priority(Enum):
-    """优先级，数值越小越重要，用于排序。"""
+    """持久化的优先级颜色编号。"""
 
     RED = 1
     GREEN = 2
@@ -101,7 +101,7 @@ class RecurrenceRule:
 
 @dataclass
 class DatedTask:
-    """挂在日历某天/某些天上的任务，支持周期规则与按次完成。"""
+    """挂在日历某天/某些天上的任务。"""
 
     id: str
     name: str
@@ -109,12 +109,26 @@ class DatedTask:
     recurrence: RecurrenceRule
     created_at: datetime
     updated_at: datetime
-    completed_dates: set[date] = field(default_factory=set)
+    _legacy_completed_dates: list[str] | None = field(default=None, repr=False)
     deleted_at: Optional[datetime] = None
     source: str = "local"
+    start_time: time | None = None
+    end_time: time | None = None
+    location: str = ""
+    notes: str = ""
 
     @classmethod
-    def create(cls, name: str, priority: Priority, recurrence: RecurrenceRule) -> "DatedTask":
+    def create(
+        cls,
+        name: str,
+        priority: Priority,
+        recurrence: RecurrenceRule,
+        *,
+        start_time: time | None = None,
+        end_time: time | None = None,
+        location: str = "",
+        notes: str = "",
+    ) -> "DatedTask":
         now = datetime.now()
         return cls(
             id=str(uuid.uuid4()),
@@ -123,42 +137,39 @@ class DatedTask:
             recurrence=recurrence,
             created_at=now,
             updated_at=now,
+            start_time=start_time,
+            end_time=end_time,
+            location=location,
+            notes=notes,
         )
 
     @property
     def is_deleted(self) -> bool:
         return self.deleted_at is not None
 
-    def is_completed_on(self, day: date) -> bool:
-        return day in self.completed_dates
-
-    def set_completed(self, day: date, completed: bool) -> None:
-        if completed:
-            self.completed_dates.add(day)
-        else:
-            self.completed_dates.discard(day)
-        self.updated_at = datetime.now()
-
     def soft_delete(self) -> None:
         self.deleted_at = datetime.now()
         self.updated_at = self.deleted_at
 
-    def sort_key(self, day: date) -> tuple[bool, int]:
-        """未完成靠前、按优先级升序；已完成沉底（组内仍按优先级排）。"""
-        return (self.is_completed_on(day), self.priority.value)
-
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "id": self.id,
             "name": self.name,
             "priority": self.priority.value,
             "recurrence": self.recurrence.to_dict(),
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
-            "completed_dates": [_date_to_str(d) for d in sorted(self.completed_dates)],
             "deleted_at": self.deleted_at.isoformat() if self.deleted_at else None,
             "source": self.source,
+            "start_time": self.start_time.isoformat(timespec="minutes") if self.start_time is not None else None,
+            "end_time": self.end_time.isoformat(timespec="minutes") if self.end_time is not None else None,
+            "location": self.location,
+            "notes": self.notes,
         }
+        # Preserve older clients’ data when editing a pre-existing task.
+        if self._legacy_completed_dates is not None:
+            payload["completed_dates"] = self._legacy_completed_dates
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict) -> "DatedTask":
@@ -169,9 +180,13 @@ class DatedTask:
             recurrence=RecurrenceRule.from_dict(data["recurrence"]),
             created_at=datetime.fromisoformat(data["created_at"]),
             updated_at=datetime.fromisoformat(data["updated_at"]),
-            completed_dates={_str_to_date(d) for d in data.get("completed_dates", [])},
+            _legacy_completed_dates=data.get("completed_dates"),
             deleted_at=datetime.fromisoformat(data["deleted_at"]) if data.get("deleted_at") else None,
             source=data.get("source", "local"),
+            start_time=time.fromisoformat(data["start_time"]) if data.get("start_time") else None,
+            end_time=time.fromisoformat(data["end_time"]) if data.get("end_time") else None,
+            location=data.get("location") or "",
+            notes=data.get("notes") or "",
         )
 
 

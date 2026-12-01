@@ -12,7 +12,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
-from deskcal.core.models import DatedTask, FloatingTask
+from deskcal.core.calendar_metadata import CalendarMetadata
 from deskcal.core.storage import TaskStore
 from deskcal.core.sync import SyncProvider, merge_payloads
 
@@ -34,7 +34,7 @@ class _SyncOnceThread(QThread):
         try:
             remote_payload = self._provider.pull()
             merged = merge_payloads(self._local_payload, remote_payload)
-            self._provider.push(merged)
+            self._provider.push_changes(merged, remote_payload)
             self.succeeded.emit(merged)
         except Exception as exc:  # 静默容错：只记日志和状态信号，绝不弹窗
             logger.exception("同步失败，将在下一轮重试")
@@ -62,28 +62,40 @@ class SyncManager(QObject):
         self._timer.start(interval_ms)
 
     def sync_now(self) -> None:
-        if self._thread is not None and self._thread.isRunning():
+        if self._thread is not None:
             return  # 已经在同步，跳过这一次，避免并发
 
-        local_payload = {
-            "dated_tasks": [t.to_dict() for t in self._store.dated_tasks.values()],
-            "floating_tasks": [t.to_dict() for t in self._store.floating_tasks.values()],
-        }
-        self._thread = _SyncOnceThread(self._provider, local_payload, self)
+        self._thread = _SyncOnceThread(self._provider, self._payload(), self)
         self._thread.succeeded.connect(self._on_succeeded)
         self._thread.failed.connect(self._on_failed)
+        self._thread.finished.connect(self._on_finished)
         self.state_changed.emit("同步中…")
         self._thread.start()
 
     def _on_succeeded(self, merged: dict) -> None:
-        self._store.dated_tasks = {item["id"]: DatedTask.from_dict(item) for item in merged["dated_tasks"]}
-        self._store.floating_tasks = {
-            item["id"]: FloatingTask.from_dict(item) for item in merged["floating_tasks"]
-        }
-        self._store.purge_old_tombstones()
-        self._store.save()
+        current = self._payload()
+        latest = merge_payloads(current, merged)
+        tasks_changed = any(latest[key] != current[key] for key in ("dated_tasks", "floating_tasks"))
+        calendar_changed = latest.get("calendar_metadata") != current.get("calendar_metadata")
+        if tasks_changed:
+            self._store.load_tasks_payload(latest)
+            self._store.save()
+        if calendar_changed:
+            self._store.calendar = CalendarMetadata(latest.get("calendar_metadata"))
+            self._store.save_calendar()
         self.state_changed.emit(f"上次同步成功：{datetime.now().strftime('%H:%M:%S')}")
-        self.data_changed.emit()
+        if tasks_changed or calendar_changed:
+            self.data_changed.emit()
+
+    def _payload(self) -> dict:
+        payload = self._store.tasks_payload()
+        if self._store.calendar.to_dict():
+            payload["calendar_metadata"] = self._store.calendar.to_dict()
+        return payload
+
+    def _on_finished(self) -> None:
+        self._thread.deleteLater()
+        self._thread = None
 
     def _on_failed(self, message: str) -> None:
         self.state_changed.emit(f"同步失败（{message}），已记录日志，将自动重试")

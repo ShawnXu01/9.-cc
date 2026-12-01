@@ -6,10 +6,10 @@ from threading import Event
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, pyqtSignal
-from PyQt6.QtGui import QContextMenuEvent, QHelpEvent, QWheelEvent
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTime, pyqtSignal
+from PyQt6.QtGui import QContextMenuEvent, QHelpEvent, QMouseEvent, QWheelEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLabel, QPushButton, QScrollArea, QToolTip, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLabel, QMessageBox, QPushButton, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 from deskcal.ui.config_panel.config_window import ConfigWindow, SyncTab, UISettingsTab, WidgetsTab
 from deskcal.core.storage import (
@@ -29,6 +29,7 @@ from deskcal.ui.desktop_overlay.calendar_grid import (
 )
 from deskcal.ui.desktop_overlay.overlay_window import OverlayWindow
 from deskcal.ui.desktop_overlay.task_chip import TaskChipWidget
+from deskcal.ui.desktop_overlay.task_details import TaskDetailsPopup
 from deskcal.ui.desktop_overlay.widgets.registry import MAIN_PANEL_ID, WidgetConfigStore
 from deskcal.ui.desktop_overlay.widgets.schedule_widget import ScheduleWidget
 from deskcal.ui.desktop_overlay.widgets import schedule_widget as schedule_widgets
@@ -138,15 +139,210 @@ def test_once_task_dialog_fits_on_first_open_and_after_changing_recurrence(app, 
         assert dialog._once_date_edit.height() >= dialog._once_date_edit.sizeHint().height()
         assert dialog.maximumHeight() > original_height
 
-        dialog._recurrence_combo.setCurrentIndex(dialog._recurrence_combo.findData(RecurrenceType.WEEKLY))
+        assert [dialog._recurrence_combo.itemData(i) for i in range(dialog._recurrence_combo.count())] == [
+            RecurrenceType.ONCE, RecurrenceType.SPECIFIC_DATES,
+        ]
+        assert [dialog._category_combo.itemText(i) for i in range(dialog._category_combo.count())] == [
+            "Exams", "School", "Trip", "General",
+        ]
+        dialog._all_day_check.setChecked(False)
         app.processEvents()
         assert dialog.height() > original_height
-        dialog._recurrence_combo.setCurrentIndex(dialog._recurrence_combo.findData(RecurrenceType.ONCE))
+        dialog._all_day_check.setChecked(True)
         app.processEvents()
         assert dialog.height() == original_height
         assert dialog._once_date_edit.date() == selected_date
     finally:
         dialog.close()
+
+
+def test_calendar_task_saves_details_and_reopens_for_the_clicked_date(app, tmp_path, monkeypatch):
+    day = date(2026, 12, 11)
+    second_day = date(2027, 1, 2)
+    store = TaskStore(file_path=tmp_path / "tasks.json")
+    dialog = TaskDialog(store, default_date=day)
+    dialog._name_edit.setText("考试 <期末>")
+    dialog._recurrence_combo.setCurrentIndex(dialog._recurrence_combo.findData(RecurrenceType.SPECIFIC_DATES))
+    dialog._specific_dates = [day, second_day]
+    dialog._all_day_check.setChecked(False)
+    dialog._start_time_edit.setTime(QTime(8, 30))
+    dialog._has_end_time_check.setChecked(True)
+    dialog._end_time_edit.setTime(QTime(8, 0))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[1]))
+    dialog._on_save()
+    assert warnings == ["时间错误"]
+    assert not store.dated_tasks
+
+    dialog._end_time_edit.setTime(QTime(11, 0))
+    dialog._location_edit.setText(" A & B 楼 ")
+    dialog._notes_edit.setPlainText("带证件\n提前到")
+    dialog._on_save()
+    store.load()
+    task, = store.dated_tasks.values()
+    assert task.recurrence.dates == [day, second_day]
+    assert (task.start_time, task.end_time) == (time(8, 30), time(11))
+    assert task.location == "A & B 楼"
+    assert task.notes == "带证件\n提前到"
+
+    cell = DayCellWidget(second_day, True, False, 100, lambda _day: None, lambda _day: None)
+    opened = []
+    cell.set_tasks([task], lambda selected, clicked_day: opened.append((selected, clicked_day)), store)
+    cell.resize(180, 120)
+    cell.show()
+    try:
+        app.processEvents()
+        chip = cell.findChild(TaskChipWidget)
+        QTest.mouseClick(chip._name_label, Qt.MouseButton.LeftButton)
+        assert opened == []
+        popup = chip.findChild(TaskDetailsPopup)
+        assert popup is not None and popup.isVisible()
+        labels = [label.text() for label in popup.findChildren(QLabel)]
+        for detail in ("考试 <期末>", "2027年1月2日  ·  08:30 – 11:00", "A & B 楼", "带证件\n提前到"):
+            assert detail in labels
+        QTest.mouseClick(cell, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+        assert not popup.isVisible()
+
+        QTest.mouseClick(chip._name_label, Qt.MouseButton.LeftButton)
+        QTest.mouseDClick(chip._name_label, Qt.MouseButton.LeftButton)
+        assert opened == [(task, second_day)]
+        assert not any(card.isVisible() for card in chip.findChildren(TaskDetailsPopup))
+        QTest.mouseClick(chip.drag_handle, Qt.MouseButton.LeftButton)
+        assert opened == [(task, second_day)]
+        assert store.calendar.order_for(second_day) == []
+    finally:
+        cell.close()
+
+    edit = TaskDialog(store, default_date=second_day, existing_task=task)
+    assert edit._start_time_edit.time() == QTime(8, 30)
+    assert edit._end_time_edit.time() == QTime(11, 0)
+    assert edit._notes_edit.toPlainText() == task.notes
+    edit._all_day_check.setChecked(True)
+    edit._on_save()
+    store.load()
+    assert store.dated_tasks[task.id].start_time is None
+    assert store.dated_tasks[task.id].end_time is None
+
+
+def test_calendar_address_uses_full_card_width(app, tmp_path):
+    day = date(2026, 12, 15)
+    address = "2079 Natural History Building; 100 Noyes Laboratory"
+    store = TaskStore(tmp_path / "tasks.json")
+    task = DatedTask.create("期末考试", Priority.RED, RecurrenceRule(RecurrenceType.ONCE, day), location=address)
+    cell = DayCellWidget(day, True, False, 100, lambda *_: None, lambda *_: None)
+    cell.set_tasks([task], lambda *_: None, store)
+    cell.resize(180, 100)
+    cell.show()
+    try:
+        chip = cell.findChild(TaskChipWidget)
+        QTest.mouseClick(chip._name_label, Qt.MouseButton.LeftButton)
+        popup = chip.findChild(TaskDetailsPopup)
+        label = next(label for label in popup.findChildren(QLabel) if label.text() == address)
+        assert label.width() >= popup.width() - 55
+        assert label.height() <= label.fontMetrics().lineSpacing() * 3
+        popup.close()
+    finally:
+        cell.close()
+
+
+def test_calendar_handle_reorders_only_one_date_without_rewriting_tasks(app, tmp_path):
+    day = date(2026, 12, 15)
+    next_day = date(2026, 12, 16)
+    rule = RecurrenceRule(RecurrenceType.SPECIFIC_DATES, dates=[day, next_day])
+    store = TaskStore(tmp_path / "tasks.json")
+    first = DatedTask.create("第一项", Priority.RED, rule)
+    second = DatedTask.create("第二项", Priority.GREEN, rule)
+    for task in (first, second):
+        store.add_dated_task(task)
+    store.save()
+    original = store.file_path.read_bytes()
+
+    cell = DayCellWidget(day, True, False, 100, lambda *_: None, lambda *_: None)
+    cell.set_tasks([first, second], lambda *_: None, store)
+    cell.resize(220, 135)
+    cell.show()
+    try:
+        app.processEvents()
+        chip, next_chip = cell.findChildren(TaskChipWidget)
+        handle = chip.drag_handle
+        start = handle.rect().center()
+        target = next_chip.drag_handle.mapToGlobal(next_chip.drag_handle.rect().center())
+        QTest.mouseClick(chip._name_label, Qt.MouseButton.LeftButton)
+        popup = chip.findChild(TaskDetailsPopup)
+        assert popup.isVisible()
+        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
+        assert not popup.isVisible()
+        move = QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(handle.mapFromGlobal(target)), QPointF(target),
+            Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(handle, move)
+        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=handle.mapFromGlobal(target))
+        QTest.qWait(160)
+        assert next_chip.y() < chip.y()
+        assert store.calendar.order_for(day) == [second.id, first.id]
+        assert store.file_path.read_bytes() == original
+        store.load()
+        assert store.calendar.tasks_for_day(day, [first, second]) == [second, first]
+        assert store.calendar.tasks_for_day(next_day, [first, second]) == [first, second]
+    finally:
+        cell.close()
+
+
+def test_changing_legacy_category_writes_only_calendar_metadata(app, tmp_path):
+    day = date(2026, 12, 15)
+    store = TaskStore(tmp_path / "tasks.json")
+    task = DatedTask.create("已有日程", Priority.RED, RecurrenceRule(RecurrenceType.ONCE, day), location="原地点")
+    store.add_dated_task(task)
+    store.save()
+    original = store.file_path.read_bytes()
+    store.calendar.set_category("blue", "Research", True)
+
+    dialog = TaskDialog(store, existing_task=task, default_date=day)
+    assert dialog._category_combo.currentText() == "Exams"
+    dialog._category_combo.setCurrentIndex(dialog._category_combo.findData("blue"))
+    dialog._on_save()
+    store.load()
+    assert store.file_path.read_bytes() == original
+    assert store.calendar.category_for(task).name == "Research"
+    store.calendar.set_category("blue", "Lab", False)
+    edit = TaskDialog(store, existing_task=task, default_date=day)
+    assert edit._category_combo.currentText() == "Lab（已停用）"
+    assert store.calendar.category_for(task).color == "#599bf7"
+    assert TaskDialog(store, default_date=day)._category_combo.findData("blue") == -1
+
+
+def test_legacy_task_keeps_its_dates_on_detail_edit_and_can_switch_to_clicked_day(app, tmp_path):
+    day = date(2026, 12, 7)
+    store = TaskStore(file_path=tmp_path / "tasks.json")
+    rule = RecurrenceRule(type=RecurrenceType.WEEKLY, weekdays=[1])
+    task = DatedTask.create("每周任务", Priority.GREEN, rule)
+    store.add_dated_task(task)
+    edit = TaskDialog(store, default_date=day, existing_task=task)
+    assert edit._recurrence_combo.currentIndex() == -1
+    edit._location_edit.setText("会议室")
+    edit._on_save()
+    store.load()
+    task = store.dated_tasks[task.id]
+    assert task.location == "会议室"
+    assert task.recurrence.occurs_on(date(2026, 12, 14))
+
+    edit = TaskDialog(store, default_date=day, existing_task=task)
+    edit._recurrence_combo.setCurrentIndex(edit._recurrence_combo.findData(RecurrenceType.ONCE))
+    edit._on_save()
+    assert task.recurrence == RecurrenceRule(type=RecurrenceType.ONCE, date=day)
+
+
+def test_calendar_day_plus_opens_creation_for_its_date(app):
+    day = date(2026, 12, 11)
+    created = []
+    cell = DayCellWidget(day, True, False, 100, created.append, lambda _day: None)
+    cell.show()
+    try:
+        QTest.mouseClick(cell.findChild(QPushButton), Qt.MouseButton.LeftButton)
+        assert created == [day]
+    finally:
+        cell.close()
 
 
 def test_widget_settings_focuses_target_and_opens_configurable_dialog(app, tmp_path):
@@ -517,8 +713,7 @@ def test_scroll_month_section_contains_only_its_own_dates(app, tmp_path):
         100,
         100,
         lambda _day: None,
-        lambda _task: None,
-        lambda: None,
+        lambda _task, _day: None,
         lambda _event: None,
     )
 

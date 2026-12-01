@@ -335,6 +335,8 @@ class OverlayWindow(DesktopPanel):
 
     def _on_sync_data_changed(self) -> None:
         self._calendar.render()
+        if self._config_window is not None:
+            self._config_window.refresh_categories()
         if self._sidebar is not None:
             self._sidebar.render()
         for panel in self._component_panels.values():
@@ -444,6 +446,8 @@ class OverlayWindow(DesktopPanel):
                 current_calendar_scroll_sensitivity=load_calendar_scroll_sensitivity(),
                 on_calendar_scroll_sensitivity_changed=self._set_calendar_scroll_sensitivity,
                 on_save_desktop_layout=self.persist_all_geometry,
+                task_store=self._store,
+                on_categories_changed=self._calendar.render,
             )
         self._config_window.show()
         self._config_window.raise_()

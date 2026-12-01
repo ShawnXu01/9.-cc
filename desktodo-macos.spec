@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+from runpy import run_path
 
 
 root = Path(SPECPATH)
+version = run_path(str(root / "deskcal" / "__init__.py"))["__version__"]
 analysis = Analysis(
     [str(root / "deskcal" / "main.py")],
     pathex=[str(root)],
@@ -25,6 +27,6 @@ app = BUNDLE(
     name="DeskToDo.app",
     icon=str(root.parent / ".work" / "DeskToDo.icns"),
     bundle_identifier="io.github.ShawnXu01.DeskToDo",
-    version="1.8",
-    info_plist={"LSUIElement": True, "LSMinimumSystemVersion": "13.0"},
+    version=version,
+    info_plist={"CFBundleVersion": version, "LSUIElement": True, "LSMinimumSystemVersion": "13.0"},
 )

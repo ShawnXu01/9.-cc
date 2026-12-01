@@ -29,7 +29,7 @@ TOUR_STEPS = (
     TourStep(
         key="calendar",
         title="直接在日期上安排任务",
-        body="右键日期新建任务；勾选即可完成，双击任务可以再次编辑。",
+        body="点击日期旁的加号新建日程，单击查看详情，双击编辑。拖动日程前的手柄可以调整当天顺序。",
         target_key="calendar_day",
     ),
     TourStep(
@@ -53,7 +53,7 @@ TOUR_STEPS = (
     TourStep(
         key="finish",
         title="准备好了",
-        body="现在可以试着右键一个日期，添加你的第一条任务。",
+        body="点击日期旁的加号，添加你的第一条日程。",
         target_key="calendar_day",
     ),
 )

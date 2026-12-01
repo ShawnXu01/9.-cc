@@ -13,6 +13,7 @@ from deskcal.core.sync import SyncProvider
 from deskcal.utils import crypto
 
 GIST_FILENAME = "deskcal_tasks.json"
+CALENDAR_FILENAME = "deskcal_calendar.v1.json"
 GIST_DESCRIPTION = "DeskToDo 任务数据（自动同步，请勿手动编辑）"
 API_BASE = "https://api.github.com"
 REQUEST_TIMEOUT_SECONDS = 15
@@ -88,15 +89,33 @@ class GistSyncProvider(SyncProvider):
         )
         response.raise_for_status()
         data = response.json()
-        content = data["files"][GIST_FILENAME]["content"]
-        return json.loads(content)
+        files = data["files"]
+        payload = json.loads(files[GIST_FILENAME]["content"])
+        if CALENDAR_FILENAME in files:
+            payload["calendar_metadata"] = json.loads(files[CALENDAR_FILENAME]["content"])
+        return payload
 
     def push(self, payload: dict) -> None:
+        self.push_changes(payload, None)
+
+    def push_changes(self, payload: dict, previous: dict | None) -> None:
+        task_keys = ("dated_tasks", "floating_tasks")
+        tasks = {key: payload.get(key, []) for key in task_keys}
+        files = {}
+        if previous is None or any(
+            {task["id"]: task for task in tasks[key]} != {task["id"]: task for task in previous.get(key, [])}
+            for key in task_keys
+        ):
+            files[GIST_FILENAME] = {"content": json.dumps(tasks, ensure_ascii=False)}
+        if "calendar_metadata" in payload and payload["calendar_metadata"] != (previous or {}).get("calendar_metadata"):
+            files[CALENDAR_FILENAME] = {"content": json.dumps(payload["calendar_metadata"], ensure_ascii=False)}
+        if not files:
+            return
         gist_id = self.ensure_gist()
         response = requests.patch(
             f"{API_BASE}/gists/{gist_id}",
             headers=self._headers(),
-            json={"files": {GIST_FILENAME: {"content": json.dumps(payload, ensure_ascii=False)}}},
+            json={"files": files},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
         response.raise_for_status()

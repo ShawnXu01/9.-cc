@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from deskcal import __version__
 from deskcal.core.storage import (
     CALENDAR_INTERACTION_CLICK,
     CALENDAR_INTERACTION_SCROLL,
@@ -42,6 +43,7 @@ from deskcal.core.storage import (
     MAX_CALENDAR_SCROLL_SENSITIVITY,
     MIN_CALENDAR_FONT_SCALE,
     MIN_CALENDAR_SCROLL_SENSITIVITY,
+    TaskStore,
     list_desktop_layouts,
     load_appearance,
     normalize_calendar_font_scale,
@@ -1156,12 +1158,78 @@ class AboutTab(QWidget):
         details = QVBoxLayout()
         details.setSpacing(2)
         details.addWidget(_section_title("DeskToDo"))
-        details.addWidget(_settings_caption("版本 1.8"))
+        details.addWidget(_settings_caption(f"版本 {__version__}"))
         row.addLayout(details, 1)
         card.addLayout(row)
         card.addWidget(_settings_divider())
         card.addWidget(_settings_caption("联系 XCH_ShawnXu"))
         layout.addStretch(1)
+
+
+class CalendarCategoriesTab(QWidget):
+    def __init__(self, store: TaskStore, on_changed: Callable[[], None]):
+        super().__init__()
+        self._store = store
+        self._on_changed = on_changed
+        self._fields: dict[str, tuple[QLineEdit, QCheckBox]] = {}
+        self._baseline: dict[str, tuple[str, bool]] = {}
+
+        layout = QVBoxLayout(self)
+        card = _settings_card(layout)
+        for category in store.calendar.categories():
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            swatch = QWidget()
+            swatch.setFixedSize(16, 16)
+            swatch.setStyleSheet(f"background: {category.color}; border: 1px solid #6c7179; border-radius: 4px;")
+            row.addWidget(swatch)
+            name = QLineEdit()
+            name.setAccessibleName(f"类别名称：{category.name}")
+            row.addWidget(name, 1)
+            enabled = QCheckBox("启用")
+            enabled.setAccessibleName(f"启用：{category.name}")
+            row.addWidget(enabled)
+            self._fields[category.id] = name, enabled
+            card.addLayout(row)
+
+        save = QPushButton("保存类别")
+        save.clicked.connect(self._save)
+        layout.addWidget(save, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addStretch(1)
+        self.refresh()
+
+    def refresh(self) -> None:
+        for category in self._store.calendar.categories():
+            name, enabled = self._fields[category.id]
+            self._baseline[category.id] = category.name, category.enabled
+            name.setText(category.name)
+            enabled.setChecked(category.enabled)
+
+    def _values(self) -> dict[str, tuple[str, bool]]:
+        return {key: (name.text().strip(), enabled.isChecked()) for key, (name, enabled) in self._fields.items()}
+
+    def refresh_if_clean(self) -> None:
+        if self._values() == self._baseline:
+            self.refresh()
+
+    def _save(self) -> None:
+        values = self._values()
+        changes = {key: value for key, value in values.items() if value != self._baseline[key]}
+        if any(not name for name, _ in changes.values()):
+            QMessageBox.warning(self, "类别名称", "请输入类别名称。")
+            return
+        enabled = {category.id: category.enabled for category in self._store.calendar.categories()}
+        enabled.update({key: value[1] for key, value in changes.items()})
+        if not any(enabled.values()):
+            QMessageBox.warning(self, "日程类别", "请至少启用一个类别。")
+            return
+        changed = False
+        for key, (name, is_enabled) in changes.items():
+            changed |= self._store.calendar.set_category(key, name, is_enabled)
+        if changed:
+            self._store.save_calendar()
+            self._on_changed()
+        self.refresh()
 
 
 class ConfigWindow(QWidget):
@@ -1192,6 +1260,8 @@ class ConfigWindow(QWidget):
         parent=None,
         *,
         on_save_desktop_layout: Optional[Callable[[], None]] = None,
+        task_store: TaskStore | None = None,
+        on_categories_changed: Callable[[], None] | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("DeskToDo 设置")
@@ -1228,7 +1298,10 @@ class ConfigWindow(QWidget):
         self._nav_list = QListWidget()
         self._nav_list.setObjectName("settingsNav")
         self._nav_list.setAccessibleName("设置导航")
-        self._nav_list.addItems([title for title, _subtitle in self._PAGE_INFO])
+        self._page_info = list(self._PAGE_INFO)
+        if task_store is not None:
+            self._page_info.insert(-1, ("日程类别", "重命名或停用预设类别。停用后，已有日程仍显示该类别。"))
+        self._nav_list.addItems([title for title, _subtitle in self._page_info])
         self._nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         sidebar_layout.addWidget(self._nav_list)
         layout.addWidget(sidebar)
@@ -1266,13 +1339,18 @@ class ConfigWindow(QWidget):
             on_calendar_scroll_sensitivity_changed=on_calendar_scroll_sensitivity_changed,
         )
         self._monitor_tab = MonitorSettingsTab(store, on_save_desktop_layout)
-        for page in (
+        pages = [
             self._ui_settings_tab,
             SyncTab(sync_manager),
             HolidayInfoTab(on_holidays_changed or (lambda: None)),
             self._monitor_tab,
             AboutTab(),
-        ):
+        ]
+        self._categories_tab = None
+        if task_store is not None:
+            self._categories_tab = CalendarCategoriesTab(task_store, on_categories_changed or (lambda: None))
+            pages.insert(-1, self._categories_tab)
+        for page in pages:
             page.layout().setContentsMargins(0, 0, 3, 2)
             scroll = QScrollArea()
             scroll.setObjectName("settingsPageScroll")
@@ -1286,16 +1364,21 @@ class ConfigWindow(QWidget):
         self._nav_list.setCurrentRow(0)
 
     def _on_page_changed(self, index: int) -> None:
-        if not 0 <= index < len(self._PAGE_INFO):
+        if not 0 <= index < len(self._page_info):
             return
         self._stack.setCurrentIndex(index)
         page = self._stack.currentWidget()
         if isinstance(page, QScrollArea) and page.widget() is self._monitor_tab:
             self._monitor_tab.refresh_layouts()
-        title, subtitle = self._PAGE_INFO[index]
+        self.refresh_categories()
+        title, subtitle = self._page_info[index]
         self._page_title.setText(title)
         self._page_subtitle.setText(subtitle)
         self._page_subtitle.setVisible(bool(subtitle))
+
+    def refresh_categories(self) -> None:
+        if self._categories_tab is not None:
+            self._categories_tab.refresh_if_clean()
 
     def set_calendar_font_context(self, scale: int, screen_label: str) -> None:
         self._ui_settings_tab.set_calendar_font_context(scale, screen_label)
