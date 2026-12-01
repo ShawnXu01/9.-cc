@@ -10,9 +10,13 @@ import base64
 import ctypes
 import ctypes.wintypes as wintypes
 import json
+import sys
 from typing import Optional
 
 from deskcal.core.storage import atomic_write_json, get_data_dir
+
+if sys.platform == "darwin":
+    from deskcal.utils import macos_keychain
 
 CREDENTIALS_FILE_NAME = "credentials.json"
 
@@ -86,12 +90,17 @@ def mark_onboarding_completed() -> None:
 
 
 def save_gist_token(token: str) -> None:
+    if sys.platform == "darwin":
+        macos_keychain.write_token(token)
+        return
     payload = _load_payload()
     payload["github_gist_token"] = base64.b64encode(encrypt(token)).decode("ascii")
     _save_payload(payload)
 
 
 def load_gist_token() -> Optional[str]:
+    if sys.platform == "darwin":
+        return macos_keychain.read_token()
     encoded = _load_payload().get("github_gist_token")
     if not encoded:
         return None

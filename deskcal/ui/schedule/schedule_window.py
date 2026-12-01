@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 
 from deskcal.core.schedule_models import CourseEntry, Term
 from deskcal.core.schedule_storage import ScheduleStore
-from deskcal.ui.schedule.course_resource import open_course_resource
+from deskcal.ui.schedule.course_resource import CourseResourcePopup, open_course_resource
 from deskcal.ui.schedule.schedule_grid import ScheduleGrid
 from deskcal.ui.schedule.schedule_settings import CourseEditDialog, SCHEDULE_QSS, ScheduleSettingsDialog, format_weekdays
 from deskcal.ui.style_utils import make_scroll_area_transparent
@@ -97,6 +97,7 @@ class ScheduleWindow(QWidget):
         self._course_title.setWordWrap(True)
         self._course_title.setStyleSheet("font-size: 16px; font-weight: bold;")
         detail_layout.addWidget(self._course_title)
+        self._course_section = QLabel()
         self._course_days = QLabel()
         self._course_time = QLabel()
         self._course_location = QLabel()
@@ -104,6 +105,7 @@ class ScheduleWindow(QWidget):
         self._course_notes = QLabel()
         self._course_notes.setWordWrap(True)
         for label in (
+            self._course_section,
             self._course_days,
             self._course_time,
             self._course_location,
@@ -198,12 +200,12 @@ class ScheduleWindow(QWidget):
         enabled = course is not None
         self._edit_btn.setEnabled(enabled)
         self._duplicate_btn.setEnabled(enabled)
-        self._resource_btn.setEnabled(bool(course and course.course_resource))
+        self._resource_btn.setEnabled(bool(course and course.resource_links()))
         if course is None:
             self._course_code.setText("选择一门课程")
             self._course_code.setStyleSheet("font-size: 18px; font-weight: bold; background: #242424; border-radius: 8px;")
             self._course_title.setText("从课表中选择课程以查看详情")
-            for label in (self._course_days, self._course_time, self._course_location, self._course_instructor, self._course_notes):
+            for label in (self._course_section, self._course_days, self._course_time, self._course_location, self._course_instructor, self._course_notes):
                 label.clear()
             return
         self._course_code.setText(course.code)
@@ -211,6 +213,7 @@ class ScheduleWindow(QWidget):
             f"font-size: 24px; font-weight: bold; color: #102a43; background: {course.color}; border-radius: 8px;"
         )
         self._course_title.setText(course.title or "未填写课程全名")
+        self._course_section.setText(f"Section\n{course.section or '—'}")
         self._course_days.setText(f"上课日\n{format_weekdays(course.weekdays) or '无固定日期'}")
         time_text = (
             f"{course.start_time.strftime('%I:%M %p').lstrip('0')}–"
@@ -225,9 +228,18 @@ class ScheduleWindow(QWidget):
 
     def _open_selected_course_resource(self) -> None:
         course = self._selected_course()
-        if course is None or not course.course_resource:
+        links = course.resource_links() if course else []
+        if not links:
             return
-        opened, error = open_course_resource(course.course_resource)
+        if len(links) > 1:
+            anchor = self._resource_btn.rect()
+            anchor.moveTopLeft(self._resource_btn.mapToGlobal(anchor.topLeft()))
+            CourseResourcePopup(self, links, self._open_resource).show_at(anchor)
+        else:
+            self._open_resource(links[0].target)
+
+    def _open_resource(self, target: str) -> None:
+        opened, error = open_course_resource(target)
         if not opened:
             QMessageBox.warning(self, "无法打开课程资料", error)
 

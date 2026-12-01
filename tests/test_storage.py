@@ -12,6 +12,29 @@ from deskcal.core import storage
 from deskcal.core.storage import TaskStore
 
 
+def test_macos_install_keeps_project_data_and_uses_application_support_elsewhere(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delenv("DESKTODO_DATA_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+    project = tmp_path / "DeskToDo"
+    source_dir = project / "macos-port"
+    source_dir.mkdir(parents=True)
+    (source_dir / "environment.macos.yml").touch()
+    bundle_executable = "DeskToDo.app/Contents/MacOS/DeskToDo"
+    monkeypatch.setattr(sys, "executable", str(project / bundle_executable))
+    assert storage.get_data_dir() == project / "data"
+
+    applications = tmp_path / "Applications"
+    applications.mkdir()
+    monkeypatch.setattr(sys, "executable", str(applications / bundle_executable))
+    assert storage.get_data_dir() == tmp_path / "home/Library/Application Support/DeskToDo"
+    assert not (applications / "data").exists()
+
+
 @pytest.fixture
 def tmp_store(tmp_path):
     return TaskStore(file_path=tmp_path / "tasks.json")

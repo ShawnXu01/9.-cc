@@ -1,11 +1,16 @@
 """系统托盘图标：打开设置面板（Phase 4 占位）/ 锁定桌面位置 / 临时隐藏15秒 / 退出。"""
 from __future__ import annotations
 
+import sys
+
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from deskcal.ui.desktop_overlay.overlay_window import OverlayWindow
 from deskcal.utils.icons import app_icon
+
+if sys.platform == "darwin":
+    from deskcal.services.macos_notifications import show_reminder
 
 HIDE_DURATION_MS = 15_000
 
@@ -20,6 +25,9 @@ class TrayIcon(QSystemTrayIcon):
         self._hide_timer.timeout.connect(self._window.show)
 
         menu = QMenu()
+
+        if sys.platform == "darwin":
+            menu.addAction("显示桌面面板", self._show_panel)
 
         self._config_action = menu.addAction("打开设置面板")
         self._config_action.triggered.connect(self._window.open_config_panel)
@@ -52,15 +60,25 @@ class TrayIcon(QSystemTrayIcon):
         self._window.hide()
         self._hide_timer.start(HIDE_DURATION_MS)
 
+    def _show_panel(self) -> None:
+        self._hide_timer.stop()
+        self._window.show()
+
     def _show_tour_tray_hint(self) -> None:
+        message = "左键托盘图标可以打开设置；右键可以解锁布局、临时隐藏或退出。"
+        if sys.platform == "darwin":
+            message = "点击菜单栏的 DeskToDo 图标可打开设置、解锁布局或临时隐藏面板。"
         self.showMessage(
             "DeskToDo 在这里",
-            "左键托盘图标可以打开设置；右键可以解锁布局、临时隐藏或退出。",
+            message,
             QSystemTrayIcon.MessageIcon.Information,
             5000,
         )
 
     def show_course_reminder(self, title: str, message: str) -> None:
+        if sys.platform == "darwin":
+            show_reminder(title, message)
+            return
         self.showMessage(
             title,
             message,

@@ -27,7 +27,10 @@ def main() -> None:
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
 
-    open_settings_requested = "--background" not in sys.argv[1:]
+    arguments = sys.argv[1:]
+    open_settings_requested = "--background" not in arguments and (
+        sys.platform != "darwin" or "--settings" in arguments
+    )
     single_instance = SingleInstance()
     if not single_instance.become_primary():
         if open_settings_requested:
@@ -51,7 +54,7 @@ def main() -> None:
 
     window = OverlayWindow(store)
     window.show()
-    app.aboutToQuit.connect(window.persist_geometry)
+    app.aboutToQuit.connect(window.persist_all_geometry)
 
     tray = TrayIcon(window)
     tray.show()
@@ -60,12 +63,15 @@ def main() -> None:
         QTimer.singleShot(0, window.open_config_panel)
     reminders = ScheduleReminderService(tray.show_course_reminder, parent=tray)
     reminders.start()
-    QTimer.singleShot(700, window.maybe_start_guided_tour)
+    if sys.platform != "darwin":
+        QTimer.singleShot(700, window.maybe_start_guided_tour)
 
     if load_appearance()["autostart_enabled"]:
-        autostart.enable_autostart()
+        login_item_error = autostart.enable_autostart()
     else:
-        autostart.disable_autostart()
+        login_item_error = autostart.disable_autostart()
+    if login_item_error:
+        print(login_item_error, file=sys.stderr)
 
     exit_code = app.exec()
     single_instance.close()

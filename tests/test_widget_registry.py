@@ -10,7 +10,7 @@ ensure_pyqt6_importable()
 
 import pytest
 
-from deskcal.ui.desktop_overlay.widgets.registry import DEFAULT_ORDER, WidgetConfigStore
+from deskcal.ui.desktop_overlay.widgets.registry import DEFAULT_ORDER, MACOS_DEFAULT_ORDER, WidgetConfigStore
 
 
 @pytest.fixture
@@ -20,7 +20,8 @@ def tmp_store(tmp_path):
 
 def test_load_missing_file_creates_defaults_in_default_order(tmp_store):
     tmp_store.load()
-    assert [item.type_id for item in tmp_store.items] == DEFAULT_ORDER
+    expected_order = MACOS_DEFAULT_ORDER if sys.platform == "darwin" else DEFAULT_ORDER
+    assert [item.type_id for item in tmp_store.items] == expected_order
     assert all(item.enabled for item in tmp_store.items)
 
 

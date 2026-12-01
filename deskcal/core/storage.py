@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,9 +31,23 @@ MAX_CALENDAR_SCROLL_SENSITIVITY = 150
 
 
 def get_data_dir() -> Path:
-    appdata = os.environ.get("APPDATA")
-    base = Path(appdata) if appdata else Path.home()
-    data_dir = base / APP_DIR_NAME
+    if sys.platform == "darwin":
+        override = os.environ.get("DESKTODO_DATA_DIR")
+        if override:
+            data_dir = Path(override).expanduser().resolve()
+        elif getattr(sys, "frozen", False):
+            install_dir = Path(sys.executable).resolve().parents[3]
+            if (install_dir / "macos-port" / "environment.macos.yml").is_file():
+                # Project-local installs share the data from the earlier Mac builds.
+                data_dir = install_dir / "data"
+            else:
+                data_dir = Path.home() / "Library" / "Application Support" / "DeskToDo"
+        else:
+            data_dir = Path(__file__).resolve().parents[2] / "data"
+    else:
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home()
+        data_dir = base / APP_DIR_NAME
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir
 
@@ -136,8 +151,14 @@ def normalize_calendar_font_scale(value) -> int:
 
 
 def list_window_profiles() -> dict[str, dict]:
-    """返回 {显示器签名: 几何信息}，给设置面板的"显示屏设置"页展示用。"""
+    """主面板按显示器组合保存的几何信息。"""
     return _load_window_state_payload()["profiles"]
+
+
+def list_desktop_layouts() -> tuple[dict[str, dict], dict[str, dict[str, list[int]]]]:
+    """一次读取主面板与独立面板的布局记录。"""
+    payload = _load_window_state_payload()
+    return payload["profiles"], payload.get("component_panels", {})
 
 
 def load_window_geometry(signature: str) -> Optional[dict]:
@@ -171,6 +192,8 @@ def save_window_geometry(
     left_area_width: int,
     left_top_ratio: float,
     left_split_manual: bool,
+    *,
+    component_geometries: dict[str, list[int]] | None = None,
 ) -> None:
     payload = _load_window_state_payload()
     payload["profiles"][signature] = {
@@ -182,7 +205,31 @@ def save_window_geometry(
         "left_top_ratio": left_top_ratio,
         "left_split_manual": left_split_manual,
     }
+    if component_geometries:
+        panels = payload.setdefault("component_panels", {})
+        for panel_id, geometry in component_geometries.items():
+            panels.setdefault(panel_id, {})[signature] = geometry
     atomic_write_json(get_window_state_file(), payload)
+
+
+def load_component_panel_geometry(panel_id: str, signature: str) -> list[int] | None:
+    panels = _load_window_state_payload().get("component_panels", {})
+    return panels.get(panel_id, {}).get(signature)
+
+
+def save_component_panel_geometry(panel_id: str, signature: str, geometry: list[int]) -> None:
+    payload = _load_window_state_payload()
+    panel = payload.setdefault("component_panels", {}).setdefault(panel_id, {})
+    panel[signature] = geometry
+    atomic_write_json(get_window_state_file(), payload)
+
+
+def remove_component_panel_geometry(panel_id: str) -> None:
+    payload = _load_window_state_payload()
+    panels = payload.get("component_panels", {})
+    if panel_id in panels:
+        del panels[panel_id]
+        atomic_write_json(get_window_state_file(), payload)
 
 
 def atomic_write_json(path: Path, payload: dict) -> None:

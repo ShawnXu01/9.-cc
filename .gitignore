@@ -8,6 +8,8 @@ build/
 installer_output/
 *.spec
 !desktodo.spec
+!desktodo-macos.spec
+/data/
 .pytest_cache/
 docs/adjustment/
 *.log

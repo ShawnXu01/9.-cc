@@ -188,6 +188,19 @@ class WeatherWidget(QWidget):
         self._refresh()
         self._fetch_city_name()
 
+    def retire(self) -> None:
+        self.hide()
+        self._timer.stop()
+        self._relative_time_timer.stop()
+        for thread in (self._thread, self._city_thread):
+            if thread is not None:
+                thread.finished.connect(self._delete_when_idle)
+        self._delete_when_idle()
+
+    def _delete_when_idle(self) -> None:
+        if not any(thread is not None and thread.isRunning() for thread in (self._thread, self._city_thread)):
+            self.deleteLater()
+
     def _fetch_city_name(self) -> None:
         location = self._config.get("location")
         if not location:

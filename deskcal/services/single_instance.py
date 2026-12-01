@@ -1,10 +1,14 @@
 """DeskToDo 单实例锁与本地进程通信。"""
 from __future__ import annotations
 
+import hashlib
+import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QLockFile, QObject, QStandardPaths, pyqtSignal
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+
+from deskcal.core.storage import get_data_dir
 
 SERVER_NAME = "DeskToDo-8F2C9C9C-2B9B-4B3C-9B2A"
 OPEN_SETTINGS_COMMAND = b"open-settings"
@@ -15,9 +19,16 @@ class SingleInstance(QObject):
 
     def __init__(self, server_name: str = SERVER_NAME, parent=None):
         super().__init__(parent)
-        self._server_name = server_name
-        lock_path = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation))
-        self._lock = QLockFile(str(lock_path / f"{server_name}.lock"))
+        if sys.platform == "darwin":
+            name = hashlib.sha256(server_name.encode()).hexdigest()[:12]
+            instance_path = get_data_dir() / f".ipc-{name}"
+            self._server_name = str(instance_path.with_suffix(".sock"))
+            lock_file = instance_path.with_suffix(".lock")
+        else:
+            self._server_name = server_name
+            lock_path = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation))
+            lock_file = lock_path / f"{server_name}.lock"
+        self._lock = QLockFile(str(lock_file))
         self._server = QLocalServer(self)
         self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self._server.newConnection.connect(self._accept_connections)

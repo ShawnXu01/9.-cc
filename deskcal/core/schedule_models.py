@@ -8,6 +8,25 @@ from datetime import date, datetime, time
 from typing import Optional
 
 
+def normalize_course_identifier(code: str, section: str = "") -> tuple[str, str]:
+    code = " ".join(code.split())
+    section = section.strip()
+    match = re.fullmatch(r"([A-Za-z]+)\s*([0-9]+[A-Za-z]?)(?:\s+([A-Za-z0-9-]+))?", code)
+    if match is None:
+        return code, section
+    subject, number, legacy_section = match.groups()
+    return (subject + number).upper(), section or legacy_section or ""
+
+
+@dataclass(frozen=True)
+class CourseResource:
+    name: str
+    target: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"name": self.name, "target": self.target}
+
+
 @dataclass
 class CourseEntry:
     id: str
@@ -23,9 +42,11 @@ class CourseEntry:
     created_at: datetime
     updated_at: datetime
     course_resource: str = ""
+    section: str = ""
+    resources: list[CourseResource] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.code = self.code.strip()
+        self.code, self.section = normalize_course_identifier(self.code, self.section)
         self.course_resource = self.course_resource.strip()
         if not self.code:
             raise ValueError("课程代码不能为空")
@@ -56,6 +77,8 @@ class CourseEntry:
         location: str = "",
         notes: str = "",
         course_resource: str = "",
+        section: str = "",
+        resources: Optional[list[CourseResource]] = None,
     ) -> "CourseEntry":
         now = datetime.now()
         return cls(
@@ -70,14 +93,25 @@ class CourseEntry:
             color=color,
             notes=notes.strip(),
             course_resource=course_resource.strip(),
+            section=section,
+            resources=list(resources or ()),
             created_at=now,
             updated_at=now,
         )
 
+    def resource_links(self) -> list[CourseResource]:
+        if self.resources:
+            return self.resources
+        if self.course_resource:
+            return [CourseResource("课程资料", self.course_resource)]
+        return []
+
     def to_dict(self) -> dict:
+        links = self.resource_links()
         return {
             "id": self.id,
             "code": self.code,
+            "section": self.section,
             "title": self.title,
             "instructor": self.instructor,
             "location": self.location,
@@ -86,7 +120,8 @@ class CourseEntry:
             "end_time": self.end_time.strftime("%H:%M") if self.end_time else None,
             "color": self.color,
             "notes": self.notes,
-            "course_resource": self.course_resource,
+            "course_resource": links[0].target if links else "",
+            "resources": [link.to_dict() for link in links],
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }
@@ -96,6 +131,7 @@ class CourseEntry:
         return cls(
             id=data["id"],
             code=data["code"],
+            section=data.get("section", ""),
             title=data.get("title", ""),
             instructor=data.get("instructor", ""),
             location=data.get("location", ""),
@@ -105,6 +141,7 @@ class CourseEntry:
             color=data["color"],
             notes=data.get("notes", ""),
             course_resource=data.get("course_resource", ""),
+            resources=[CourseResource(**resource) for resource in data.get("resources", [])],
             created_at=datetime.fromisoformat(data["created_at"]),
             updated_at=datetime.fromisoformat(data["updated_at"]),
         )

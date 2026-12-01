@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import copy
+import sys
 from datetime import date, datetime, timedelta, time
+from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QTime, Qt
+from PyQt6.QtCore import QSize, QTime, Qt
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -13,6 +15,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -22,19 +25,24 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
     QTimeEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from deskcal.core.schedule_models import CourseEntry, Term
+from deskcal.core.schedule_models import CourseEntry, CourseResource, Term, normalize_course_identifier
 from deskcal.core.schedule_storage import ScheduleStore
 from deskcal.ui.dialogs.date_field import DateField
 from deskcal.ui.schedule.schedule_import_dialog import ScheduleImportDialog
 from deskcal.utils.icons import app_icon
+
+if sys.platform == "darwin":
+    from deskcal.services.macos_notifications import request_permission
 
 COURSE_COLORS = [
     ("Butter", "#F2E6A7"),
@@ -70,6 +78,10 @@ QPushButton {
 QPushButton:hover { background-color: #454545; }
 QPushButton:checked { background-color: #123d70; }
 QPushButton:disabled { color: #777777; background-color: #292929; }
+QPushButton[primary="true"] { background-color: #205b96; color: #ffffff; }
+QPushButton[primary="true"]:hover { background-color: #276baf; }
+QFrame#scheduleOptions { background-color: #222326; border: 1px solid #35373c; border-radius: 8px; }
+QLabel#scheduleSection { font-size: 14px; font-weight: bold; }
 QHeaderView::section { background-color: #242424; color: #dddddd; padding: 6px; border: none; }
 """
 
@@ -132,7 +144,7 @@ class CourseEditDialog(QDialog):
         self.setWindowTitle("编辑课程" if course else "新增课程")
         self.setWindowIcon(app_icon())
         self.setStyleSheet(SCHEDULE_QSS)
-        self.setMinimumWidth(470)
+        self.setMinimumWidth(540)
         self._selected_color = course.color if course else default_color
 
         layout = QVBoxLayout(self)
@@ -145,12 +157,18 @@ class CourseEditDialog(QDialog):
         self._code = QLineEdit(course.code if course else "")
         self._code.setPlaceholderText("ECE340")
         code_col.addWidget(self._code)
+        section_col = QVBoxLayout()
+        section_col.addWidget(QLabel("Section"))
+        self._section = QLineEdit(course.section if course else "")
+        self._section.setPlaceholderText("例如 D 或 A1")
+        section_col.addWidget(self._section)
         title_col = QVBoxLayout()
         title_col.addWidget(QLabel("课程全名"))
         self._title = QLineEdit(course.title if course else "")
         self._title.setPlaceholderText("Fields and Waves")
         title_col.addWidget(self._title)
         name_row.addLayout(code_col, 1)
+        name_row.addLayout(section_col, 1)
         name_row.addLayout(title_col, 2)
         layout.addLayout(name_row)
 
@@ -208,15 +226,24 @@ class CourseEditDialog(QDialog):
         detail_row.addLayout(instructor_col)
         layout.addLayout(detail_row)
 
-        layout.addWidget(QLabel("课程资料（Syllabus / Course Web，可选）"))
         resource_row = QHBoxLayout()
-        self._course_resource = QLineEdit(course.course_resource if course else "")
-        self._course_resource.setPlaceholderText("粘贴 https:// 网址，或选择本地 PDF")
-        choose_resource = QPushButton("选择 PDF")
-        choose_resource.clicked.connect(self._choose_course_resource)
-        resource_row.addWidget(self._course_resource, 1)
-        resource_row.addWidget(choose_resource)
+        resource_row.addWidget(QLabel("课程资料"), 1)
+        add_resource = QPushButton("添加资料")
+        add_resource.clicked.connect(lambda: self._add_resource_row())
+        resource_row.addWidget(add_resource)
         layout.addLayout(resource_row)
+        self._resource_table = QTableWidget(0, 4)
+        self._resource_table.setHorizontalHeaderLabels(["名称", "网址或本地文件", "", ""])
+        self._resource_table.verticalHeader().hide()
+        self._resource_table.verticalHeader().setDefaultSectionSize(35)
+        self._resource_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column in (2, 3):
+            self._resource_table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self._resource_table.setColumnWidth(column, 38)
+        self._resource_table.setFixedHeight(140)
+        layout.addWidget(self._resource_table)
+        for resource in course.resource_links() if course else ():
+            self._add_resource_row(resource)
 
         layout.addWidget(QLabel("课程颜色"))
         color_row = QHBoxLayout()
@@ -239,7 +266,9 @@ class CourseEditDialog(QDialog):
         layout.addLayout(color_row)
 
         layout.addWidget(QLabel("备注"))
-        self._notes = QTextEdit(course.notes if course else "")
+        self._notes = QTextEdit()
+        self._notes.setAcceptRichText(False)
+        self._notes.setPlainText(course.notes if course else "")
         self._notes.setPlaceholderText("可选：考试安排、进门方式或其他提醒")
         self._notes.setFixedHeight(70)
         layout.addWidget(self._notes)
@@ -248,6 +277,7 @@ class CourseEditDialog(QDialog):
         keep_btn = QPushButton("取消")
         keep_btn.clicked.connect(self.reject)
         save_btn = QPushButton("保存课程")
+        save_btn.setProperty("primary", True)
         save_btn.clicked.connect(self._validate)
         buttons.addStretch(1)
         buttons.addWidget(keep_btn)
@@ -258,15 +288,44 @@ class CourseEditDialog(QDialog):
     def _set_color(self, color: str) -> None:
         self._selected_color = color
 
-    def _choose_course_resource(self) -> None:
+    def _add_resource_row(self, resource: CourseResource | None = None) -> None:
+        row = self._resource_table.rowCount()
+        self._resource_table.insertRow(row)
+        name = QTableWidgetItem(resource.name if resource else "")
+        target = QTableWidgetItem(resource.target if resource else "")
+        self._resource_table.setItem(row, 0, name)
+        self._resource_table.setItem(row, 1, target)
+        actions = (
+            ("选择本地文件", QStyle.StandardPixmap.SP_DirOpenIcon, lambda: self._choose_course_resource(name, target)),
+            ("移除资料", QStyle.StandardPixmap.SP_TrashIcon, lambda: self._resource_table.removeRow(name.row())),
+        )
+        for column, (label, icon, handler) in enumerate(actions, start=2):
+            button = QToolButton()
+            button.setIcon(self.style().standardIcon(icon))
+            button.setIconSize(QSize(18, 18))
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+            button.clicked.connect(handler)
+            self._resource_table.setCellWidget(row, column, button)
+        if resource is None:
+            self._resource_table.setCurrentItem(name)
+            self._resource_table.editItem(name)
+
+    def _choose_course_resource(self, name: QTableWidgetItem, target: QTableWidgetItem) -> None:
         file_name, _ = QFileDialog.getOpenFileName(
             self,
-            "选择课程 Syllabus",
+            "选择课程资料",
             "",
-            "PDF 文件 (*.pdf)",
+            "所有文件 (*)",
         )
         if file_name:
-            self._course_resource.setText(file_name)
+            target.setText(file_name)
+            if not name.text().strip():
+                name.setText(Path(file_name).stem)
+
+    def _resource_rows(self):
+        for row in range(self._resource_table.rowCount()):
+            yield CourseResource(*(self._resource_table.item(row, column).text().strip() for column in (0, 1)))
 
     def _on_unscheduled_changed(self, checked: bool) -> None:
         for button in self._weekday_buttons:
@@ -286,12 +345,18 @@ class CourseEditDialog(QDialog):
         if not self._unscheduled.isChecked() and start >= end:
             QMessageBox.warning(self, "时间范围不正确", "课程结束时间必须晚于开始时间。")
             return
+        for row, resource in enumerate(self._resource_rows(), start=1):
+            if bool(resource.name) != bool(resource.target):
+                QMessageBox.warning(self, "课程资料不完整", f"第 {row} 条资料需要同时填写名称和网址或文件路径。")
+                return
         self.accept()
 
     def values(self) -> dict:
         unscheduled = self._unscheduled.isChecked()
+        code, section = normalize_course_identifier(self._code.text(), self._section.text())
         return {
-            "code": self._code.text().strip(),
+            "code": code,
+            "section": section,
             "title": self._title.text().strip(),
             "instructor": self._instructor.text().strip(),
             "location": self._location.text().strip(),
@@ -302,7 +367,8 @@ class CourseEditDialog(QDialog):
             "end_time": None if unscheduled else self._end_time.time().toPyTime(),
             "color": self._selected_color,
             "notes": self._notes.toPlainText().strip(),
-            "course_resource": self._course_resource.text().strip(),
+            "course_resource": "",
+            "resources": [resource for resource in self._resource_rows() if resource.name and resource.target],
         }
 
 
@@ -324,6 +390,16 @@ class ScheduleSettingsDialog(QDialog):
         outer.setContentsMargins(16, 16, 16, 16)
         outer.setSpacing(12)
 
+        options = QFrame()
+        options.setObjectName("scheduleOptions")
+        options_layout = QGridLayout(options)
+        options_layout.setContentsMargins(14, 10, 14, 10)
+        options_layout.setHorizontalSpacing(18)
+        options_layout.setVerticalSpacing(8)
+        options_layout.setColumnStretch(1, 1)
+        display_label = QLabel("显示")
+        display_label.setObjectName("scheduleSection")
+        options_layout.addWidget(display_label, 0, 0)
         display_row = QHBoxLayout()
         self._show_weekends = QCheckBox("显示周末")
         self._show_weekends.setChecked(self._config.get("show_weekends", False))
@@ -336,8 +412,11 @@ class ScheduleSettingsDialog(QDialog):
         self._time_format.setCurrentIndex(max(0, index))
         display_row.addWidget(self._time_format)
         display_row.addStretch(1)
-        outer.addLayout(display_row)
+        options_layout.addLayout(display_row, 0, 1)
 
+        reminder_title = QLabel("提醒")
+        reminder_title.setObjectName("scheduleSection")
+        options_layout.addWidget(reminder_title, 1, 0)
         reminder_row = QHBoxLayout()
         self._notifications_enabled = QCheckBox("启用课前提醒")
         self._notifications_enabled.setChecked(self._config.get("notifications_enabled", False))
@@ -350,9 +429,10 @@ class ScheduleSettingsDialog(QDialog):
         self._reminder_minutes.setSuffix(" 分钟")
         self._reminder_minutes.setValue(self._config.get("reminder_minutes", 20))
         reminder_row.addWidget(self._reminder_minutes)
-        reminder_row.addWidget(QLabel("通过 Windows 通知提醒"))
+        reminder_row.addWidget(QLabel("通过系统通知提醒"))
         reminder_row.addStretch(1)
-        outer.addLayout(reminder_row)
+        options_layout.addLayout(reminder_row, 1, 1)
+        outer.addWidget(options)
         self._notifications_enabled.toggled.connect(self._on_notifications_toggled)
         self._on_notifications_toggled(self._notifications_enabled.isChecked())
 
@@ -360,10 +440,12 @@ class ScheduleSettingsDialog(QDialog):
         content.setSpacing(12)
 
         term_panel = QFrame()
-        term_panel.setFixedWidth(230)
+        term_panel.setFixedWidth(198)
         term_layout = QVBoxLayout(term_panel)
         term_layout.setContentsMargins(0, 0, 0, 0)
-        term_layout.addWidget(QLabel("学期"))
+        term_title = QLabel("学期")
+        term_title.setObjectName("scheduleSection")
+        term_layout.addWidget(term_title)
         self._term_list = QListWidget()
         self._term_list.currentItemChanged.connect(self._on_term_changed)
         term_layout.addWidget(self._term_list, 1)
@@ -392,15 +474,17 @@ class ScheduleSettingsDialog(QDialog):
         course_layout = QVBoxLayout(course_panel)
         course_layout.setContentsMargins(0, 0, 0, 0)
         self._course_title = QLabel("课程")
-        self._course_title.setStyleSheet("font-size: 16px; font-weight: bold;")
+        self._course_title.setObjectName("scheduleSection")
         course_layout.addWidget(self._course_title)
-        self._course_table = QTableWidget(0, 4)
-        self._course_table.setHorizontalHeaderLabels(["课程", "上课日", "时间", "地点"])
+        self._course_table = QTableWidget(0, 5)
+        self._course_table.setHorizontalHeaderLabels(["课程", "Section", "上课日", "时间", "地点"])
         self._course_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._course_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._course_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self._course_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._course_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self._course_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self._course_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._course_table.verticalHeader().hide()
         self._course_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._course_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._course_table.doubleClicked.connect(self._edit_course)
@@ -430,6 +514,7 @@ class ScheduleSettingsDialog(QDialog):
         cancel_btn = QPushButton("取消")
         cancel_btn.clicked.connect(self.reject)
         save_btn = QPushButton("保存课表")
+        save_btn.setProperty("primary", True)
         save_btn.clicked.connect(self._save)
         bottom.addStretch(1)
         bottom.addWidget(cancel_btn)
@@ -489,14 +574,15 @@ class ScheduleSettingsDialog(QDialog):
             self._course_table.insertRow(row)
             code_item = QTableWidgetItem(course.code)
             self._course_table.setItem(row, 0, code_item)
-            self._course_table.setItem(row, 1, QTableWidgetItem(format_weekdays(course.weekdays) or "—"))
+            self._course_table.setItem(row, 1, QTableWidgetItem(course.section or "—"))
+            self._course_table.setItem(row, 2, QTableWidgetItem(format_weekdays(course.weekdays) or "—"))
             time_text = (
                 f"{course.start_time.strftime('%H:%M')}–{course.end_time.strftime('%H:%M')}"
                 if course.start_time and course.end_time
                 else "无固定时间"
             )
-            self._course_table.setItem(row, 2, QTableWidgetItem(time_text))
-            self._course_table.setItem(row, 3, QTableWidgetItem(course.location or "—"))
+            self._course_table.setItem(row, 3, QTableWidgetItem(time_text))
+            self._course_table.setItem(row, 4, QTableWidgetItem(course.location or "—"))
 
     def _add_term(self) -> None:
         dialog = TermEditDialog(parent=self)
@@ -625,6 +711,8 @@ class ScheduleSettingsDialog(QDialog):
 
     def _save(self) -> None:
         self._store.save()
+        if sys.platform == "darwin" and self._notifications_enabled.isChecked():
+            request_permission()
         self.accept()
 
     def result_config(self) -> dict:

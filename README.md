@@ -1,16 +1,25 @@
 # DeskToDo
 
-面向 Windows 的桌面日历、待办与课表工具。
+DeskToDo 是常驻桌面的月历、待办和课表工具。面板位于壁纸上方、普通应用窗口下方，桌面露出时可以点击操作。
 
-DeskToDo 常驻在桌面壁纸上方、普通窗口下方，把月历、日期任务、无日期待办、课程表和常用信息组件集中在一个可调整的桌面面板中。程序通过系统托盘运行，默认不抢占普通窗口；布局、外观和数据均保存在当前 Windows 用户目录下。
+## 下载与安装
 
-当前版本：**v1.8**
+| 平台 | 安装包 | 源码与文档 |
+| --- | --- | --- |
+| macOS（Apple 芯片） | [DeskToDo 1.8 macOS 下载页](https://github.com/ShawnXu01/DeskToDo/releases/tag/v1.8-macos) | [macOS 使用与构建指南](docs/macos.md) |
+| Windows | [DeskToDo 1.8 Windows 下载页](https://github.com/ShawnXu01/DeskToDo/releases/tag/v1.8) | [Windows 主分支](https://github.com/ShawnXu01/DeskToDo/tree/master) |
 
-[下载最新版](https://github.com/ShawnXu01/DeskToDo/releases/latest) · [完整用户指南](USER_GUIDE.md) · [已知问题](docs/known-issues.md)
+打开 `DeskToDo-1.8-macOS-arm64.dmg`，将 `DeskToDo.app` 拖入「应用程序」，再从「应用程序」打开。应用已打包 Python 和依赖，安装时无需 Miniforge。此版支持 Apple 芯片（M 系列）。应用使用本地签名，尚未经过 Apple 公证，下载后首次启动可能被 Gatekeeper 拦截。仅当你核对下载来源后，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中单独允许打开。
 
-> DeskToDo 当前专为 Windows 开发和测试。项目使用 Windows DPAPI（Data Protection API，数据保护 API）保存 GitHub Token，并通过 Windows 注册表管理开机自启动。
+## macOS 版功能
 
-macOS 适配代码维护在 `codex/macos-port` 分支，并随 Windows 产品功能同步到相同版本。macOS 原生桌面层级和安装包仍需在 Mac 实机上验证；在验证完成前不提供正式 macOS 下载包。发布流程见 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)。
+- 主面板展示月历。可以关闭主面板的全部附属组件，让月历占满主面板。
+- 可创建并独立拖动、缩放多个桌面面板，每个面板可组合课表、待办、时钟、天气、倒计时和进度条。「显示屏设置」可一次保存当前显示器组合下的全部面板布局。
+- 课表支持课程编号、独立 Section、悬停课程详情和多个有名称的资料入口。点击只有一项资料的课程直接打开，多个资料时显示选择菜单。
+- 通过 GitHub Gist 在 macOS 和 Windows 之间同步日期任务与无日期待办。课表、布局和组件设置保存在本机。
+- 登录时自动启动默认开启，可在「设置 → 月历与外观」调整。
+
+下面保留共有功能和 Windows 安装说明。macOS 的本地数据、天气凭证和构建步骤见 [macOS 指南](docs/macos.md)。
 
 ## 功能概览
 
@@ -93,11 +102,11 @@ DeskToDo 启动后会显示桌面面板，并在 Windows 通知区域保留托�
 | GitHub Gist Token | 设置 → 数据同步 | 用于同步任务；保存后需要完全退出并重启 DeskToDo |
 | Gist ID | 设置 → 数据同步 | 高级选项；自动查找失败或需要指定某个 Gist 时再填写 |
 | 课前提醒 | 设置 → 桌面组件 → 课表 → 设置 | 启用 Windows 通知并设置提前分钟数 |
-| 日历浏览方式 | 设置 → 桌面组件 → 日历交互 | 在点击模式和连续滚动模式之间切换，并调整滚动灵敏度 |
+| 日历浏览方式 | 设置 → 月历与外观 → 月历浏览 | 在点击模式和连续滚动模式之间切换，并调整滚动灵敏度 |
 | 节假日 JSON | 设置 → 节假日信息 | 导入会替换当前导入的数据，不是追加合并 |
-| 开机自启动 | 设置 → UI 调整 | 切换后立即更新当前用户的启动项 |
-| 日历字体大小 | 设置 → UI 调整 | 只调整右侧日历，并按主界面当前所在显示器分别记忆 |
-| 设置背景图 | 设置 → UI 调整 | 选择本地图片作为设置面板背景 |
+| 开机自启动 | 设置 → 月历与外观 | 切换后立即更新当前用户的启动项 |
+| 日历字体大小 | 设置 → 月历与外观 | 只调整右侧日历，并按主界面当前所在显示器分别记忆 |
+| 设置背景图 | 设置 → 月历与外观 | 选择本地图片作为设置面板背景 |
 
 ## GitHub Gist 同步
 

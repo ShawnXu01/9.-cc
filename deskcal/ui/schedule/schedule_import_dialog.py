@@ -88,15 +88,12 @@ class ScheduleImportDialog(QDialog):
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
 
-        self._preview = QTableWidget(0, 7)
-        self._preview.setHorizontalHeaderLabels(["课程", "课程名称", "上课日", "时间", "地点", "教师", "检查"])
-        self._preview.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self._preview.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self._preview.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self._preview.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self._preview.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        self._preview.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self._preview.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        self._preview = QTableWidget(0, 8)
+        self._preview.setHorizontalHeaderLabels(["课程", "Section", "课程名称", "上课日", "时间", "地点", "教师", "检查"])
+        header = self._preview.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        for column in (2, 5, 6):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         self._preview.verticalHeader().setVisible(False)
         self._preview.setWordWrap(False)
         self._preview.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -171,6 +168,7 @@ class ScheduleImportDialog(QDialog):
                 time_text = f"{row.start_time.strftime('%H:%M')}–{row.end_time.strftime('%H:%M')}"
             values = (
                 row.course_code,
+                row.section or "—",
                 row.course_title or "—",
                 days_text,
                 time_text,
@@ -180,6 +178,6 @@ class ScheduleImportDialog(QDialog):
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if column == 6:
+                if column == len(values) - 1:
                     item.setForeground(QColor("#e6b85c" if issues[row_index] else "#9ed6a8"))
                 self._preview.setItem(row_index, column, item)

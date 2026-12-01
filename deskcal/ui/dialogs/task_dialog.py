@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional, Union
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (
-    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -108,6 +108,7 @@ class TaskDialog(QDialog):
 
         self._build_ui()
         self._load_existing()
+        self.adjustSize()
 
     # ---------- UI 构建 ----------
     def _build_ui(self) -> None:
@@ -241,16 +242,9 @@ class TaskDialog(QDialog):
         rtype = self._recurrence_combo.itemData(index)
         self._recurrence_hint.setText(RECURRENCE_HINTS[rtype])
 
-        # Qt 把窗口第一次撑到某个高度后会钉成 minimumSize，内容变矮也回不去，要先清掉上下限
-        # 再重新计算；processEvents() 是因为隐藏页面后的布局缓存要转一轮事件循环才会刷新。
-        # 算完用 setFixedHeight 钉死，顺带让高度也不能被用户手动拖拽（跟宽度一样）。
-        QApplication.processEvents()
-        self.setMinimumHeight(0)
-        self.setMaximumHeight(16_777_215)
-        self.layout().invalidate()
-        self.layout().activate()
-        self.resize(self.width(), self.sizeHint().height())
-        self.setFixedHeight(self.height())
+        if self.isVisible():
+            # The nested date layouts update their size hints after the visibility change.
+            QTimer.singleShot(0, self.adjustSize)
 
     def _open_mini_calendar(self) -> None:
         picker = MiniCalendarPicker(

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from html import escape
 from typing import Optional
 
-from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen
 from PyQt6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
@@ -73,7 +74,7 @@ def assign_course_lanes(courses: list[CourseEntry]) -> dict[str, tuple[int, int]
 
 
 class ScheduleGrid(QWidget):
-    courseClicked = pyqtSignal(str)
+    courseClicked = pyqtSignal(str, QRect)
     emptyClicked = pyqtSignal()
 
     def __init__(self, *, compact: bool, show_weekends: bool = False, use_24_hour: bool = False, parent=None):
@@ -271,23 +272,49 @@ class ScheduleGrid(QWidget):
             painter.drawText(QRectF(4, header, self.width() - 8, 44), Qt.AlignmentFlag.AlignCenter, "今天没有课程")
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        QToolTip.hideText()
         for rect, course in reversed(self._course_hits):
             if rect.contains(event.position()):
-                self.courseClicked.emit(course.id)
+                anchor = rect.toAlignedRect()
+                anchor.moveTopLeft(self.mapToGlobal(anchor.topLeft()))
+                self.courseClicked.emit(course.id, anchor)
                 event.accept()
                 return
         self.emptyClicked.emit()
         event.accept()
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+    def event(self, event: QEvent) -> bool:
+        if event.type() != QEvent.Type.ToolTip:
+            return super().event(event)
         for rect, course in reversed(self._course_hits):
-            if rect.contains(event.position()):
-                details = [course.code]
-                if course.title:
-                    details.append(course.title)
-                details.append(f"{course.start_time.strftime('%H:%M')}–{course.end_time.strftime('%H:%M')}")
-                if course.location:
-                    details.append(course.location)
-                QToolTip.showText(event.globalPosition().toPoint(), "\n".join(details), self)
-                return
+            if rect.contains(QPointF(event.pos())):
+                QToolTip.showText(event.globalPos(), self._course_tooltip(course), self, rect.toAlignedRect())
+                return True
         QToolTip.hideText()
+        event.ignore()
+        return True
+
+    def _course_tooltip(self, course: CourseEntry) -> str:
+        time_range = "无固定时间"
+        if course.start_time and course.end_time:
+            fmt = "%H:%M" if self._use_24_hour else "%I:%M %p"
+            start = course.start_time.strftime(fmt)
+            end = course.end_time.strftime(fmt)
+            if not self._use_24_hour:
+                start, end = start.lstrip("0"), end.lstrip("0")
+            time_range = f"{start}–{end}"
+        weekday_names = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        days = "、".join(weekday_names[day - 1] for day in course.weekdays)
+        fields = (
+            ("课程全名", course.title), ("Section", course.section), ("上课日", days),
+            ("时间", time_range), ("地点", course.location), ("教师", course.instructor), ("备注", course.notes),
+        )
+        details = [f"<b>{escape(course.code)}</b>"]
+        for name, value in fields:
+            if value or name == "Section":
+                text = "<br>".join(escape(value or "—").split("\n"))
+                details.append(f"<b>{name}</b> {text}")
+        return '<table width="335"><tr><td>' + "<br>".join(details) + "</td></tr></table>"

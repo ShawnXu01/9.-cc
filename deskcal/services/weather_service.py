@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Optional
 
 import requests
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+from deskcal.core.storage import get_data_dir
 
 PROJECT_ID = "2JKQM9X634"
 KID = "C6H2HVUXQC"
@@ -55,7 +58,10 @@ def _build_jwt() -> str:
     payload_b64 = _b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
 
-    private_key = load_pem_private_key(PRIVATE_KEY_PATH.read_bytes(), password=None)
+    key_path = PRIVATE_KEY_PATH
+    if sys.platform == "darwin":
+        key_path = get_data_dir() / "secrets" / "qweather" / "ed25519-private.pem"
+    private_key = load_pem_private_key(key_path.read_bytes(), password=None)
     signature = private_key.sign(signing_input)
     return f"{header_b64}.{payload_b64}.{_b64url(signature)}"
 

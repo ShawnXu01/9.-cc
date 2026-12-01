@@ -6,17 +6,17 @@
 
 - Apple Silicon（arm64）Mac；
 - macOS 26.3.1；
-- Python 3.10 或更高版本，建议使用 Python 3.12。
+- Miniforge，使用项目环境中的 Python 3.12。
 
 先在终端确认：
 
 ```bash
 uname -m
 sw_vers -productVersion
-python3 --version
+conda --version
 ```
 
-其中 `uname -m` 应输出 `arm64`。如果没有合适的 Python，请先从 Python 官方安装包或 Homebrew 安装 Python 3.12。
+其中 `uname -m` 应输出 `arm64`。
 
 ## 获取代码
 
@@ -36,14 +36,13 @@ cd ~/Developer/DeskToDo-macos-port
 git pull --ff-only
 ```
 
-## 安装探针依赖
+## 创建项目环境
+
+从项目根目录执行。`environment.macos.yml` 同时声明应用、探针、测试和打包依赖。
 
 ```bash
-cd ~/Developer/DeskToDo-macos-port
-python3 -m venv .venv-macos
-source .venv-macos/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements-macos-probe.txt
+conda env create --prefix ../.conda --file environment.macos.yml
+conda activate ../.conda
 ```
 
 ## 启动

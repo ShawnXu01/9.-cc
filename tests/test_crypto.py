@@ -5,11 +5,22 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from deskcal.utils import crypto
 
 
+@pytest.fixture(autouse=True)
+def isolated_macos_keychain(monkeypatch):
+    if sys.platform == "darwin":
+        entries = {}
+        monkeypatch.setattr(crypto.macos_keychain, "write_token", lambda token: entries.update(token=token))
+        monkeypatch.setattr(crypto.macos_keychain, "read_token", lambda: entries.get("token"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI is available only on Windows")
 def test_encrypt_decrypt_round_trip():
     plaintext = "ghp_some_fake_token_abcdef123456"
     ciphertext = crypto.encrypt(plaintext)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar as calendar_module
+import sys
 from datetime import date, timedelta
 from typing import Callable
 
@@ -80,11 +81,13 @@ class DayCellWidget(QFrame):
 
         self.setObjectName("dayCell")
         self.setFrameShape(QFrame.Shape.Box)
-        # #dayCell 限定只让外圈边框变亮，否则 QFrame 选择器会级联到内部的 QScrollArea。
+        # Keep the cell outline on the cell, especially with the macOS label style.
         border_color = "#e53935" if is_today else "rgba(255, 255, 255, 160)"
-        self.setStyleSheet(
+        inner_frames = "" if sys.platform == "darwin" else (
             "QFrame { border: 1px solid rgba(255, 255, 255, 25); background: transparent; }"
-            f"QFrame#dayCell {{ border: 2px solid {border_color}; }}"
+        )
+        self.setStyleSheet(
+            f"{inner_frames}QFrame#dayCell {{ border: 2px solid {border_color}; }}"
         )
 
         layout = QVBoxLayout(self)
@@ -476,20 +479,18 @@ class ScrollMonthSection(QWidget):
 
     def sync_height_to_content(self) -> None:
         """宽度或滚动条状态变化后，以布局的真实高度重新锁定月份块。"""
+        self.setFixedHeight(self.month_chrome_height(self._week_count) + self._week_count * self._row_height)
+
+    def month_chrome_height(self, week_count: int) -> int:
         margins = self._layout.contentsMargins()
-        grid_height = (
-            self._week_count * self._row_height
-            + max(0, self._week_count - 1) * self._grid_layout.verticalSpacing()
-        )
-        required_height = (
+        return (
             margins.top()
             + margins.bottom()
             + self._title_label.sizeHint().height()
             + self._divider.height()
-            + grid_height
             + self._layout.spacing() * 2
+            + max(0, week_count - 1) * self._grid_layout.verticalSpacing()
         )
-        self.setFixedHeight(required_height)
 
     def _prepare_render(self) -> None:
         self._title_label.setText(f"{self.year}年{self.month}月")
@@ -693,7 +694,12 @@ class ScrollCalendarView(QWidget):
         self._apply_row_height_from_viewport()
 
     def _apply_row_height_from_viewport(self) -> None:
-        target_height = max(48, round((self.height() - 72) / ROWS))
+        if sys.platform == "darwin" and self._sections:
+            viewport_height = self._scroll_area.viewport().height()
+            month_chrome_height = self._sections[0].month_chrome_height(ROWS)
+            target_height = max(48, (viewport_height - month_chrome_height) // ROWS)
+        else:
+            target_height = max(48, round((self.height() - 72) / ROWS))
         if target_height == self._row_height:
             self._sync_content_height()
             self._update_section_opacity()

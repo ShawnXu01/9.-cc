@@ -3,7 +3,7 @@ from datetime import date, time
 
 import pytest
 
-from deskcal.core.schedule_models import CourseEntry, Term, compute_visible_minutes, split_course_code
+from deskcal.core.schedule_models import CourseEntry, CourseResource, Term, compute_visible_minutes, split_course_code
 from deskcal.core.schedule_import import ScheduleImportError, ScheduleImportRow, analyze_import_rows, parse_schedule_csv
 from deskcal.core.schedule_storage import ScheduleStore
 from deskcal.ui.schedule.schedule_grid import assign_course_lanes
@@ -157,10 +157,35 @@ def test_schedule_csv_import_supports_scheduled_and_unscheduled_courses(tmp_path
     rows = parse_schedule_csv(file_path)
 
     assert rows[0].weekdays == [1, 3, 5]
+    assert (rows[0].course_code, rows[0].section) == ("ECE329", "E")
     assert rows[0].start_time == time(13, 0)
     assert rows[0].instructor == "Gong, Songbin"
     assert rows[1].is_unscheduled
     assert rows[1].location == "ONL"
+
+
+def test_schedule_csv_and_storage_preserve_section_and_named_resources(tmp_path):
+    csv_path = tmp_path / "schedule.csv"
+    csv_path.write_text(
+        "course_code,section,course_title,instructor,location,weekdays,start_time,end_time,notes\n"
+        "ECE330,D,Circuits,Smith,Room 1,2|4,11:00,12:20,LEC\n"
+        "ECE330,A1,Circuits,Smith,Room 1,2|4,11:00,12:20,DIS\n",
+        encoding="utf-8",
+    )
+    rows = parse_schedule_csv(csv_path)
+    assert not any("重复" in issue for issues in analyze_import_rows(rows, []) for issue in issues)
+    course = rows[0].to_course("#F2E6A7")
+    course.resources = [CourseResource("Syllabus", "https://example.edu/a"), CourseResource("作业", "/tmp/homework.pdf")]
+    restored = CourseEntry.from_dict(course.to_dict())
+    assert (restored.code, restored.section) == ("ECE330", "D")
+    assert restored.resource_links() == course.resources
+    raw = course.to_dict()
+    raw.pop("resources")
+    raw.pop("section")
+    raw["code"] = "ECE 330 D"
+    legacy = CourseEntry.from_dict(raw)
+    assert (legacy.code, legacy.section) == ("ECE330", "D")
+    assert [link.target for link in legacy.resource_links()] == ["https://example.edu/a"]
 
 
 def test_schedule_csv_import_reports_invalid_rows(tmp_path):

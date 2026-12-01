@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QWidget
 
 from deskcal.ui.style_utils import ElidingLabel
@@ -25,6 +25,8 @@ class TaskChipWidget(QWidget):
         layout.setSpacing(4)
 
         self._checkbox = QCheckBox()
+        # Reserve the full native checkbox bounds so the priority marker stays clear of it.
+        self._checkbox.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self._checkbox.setChecked(completed)
         self._checkbox.toggled.connect(self.toggleCompleteRequested.emit)
         layout.addWidget(self._checkbox)

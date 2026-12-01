@@ -1,0 +1,25 @@
+name: desktodo
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      # Keep the macOS probe's Qt and PyObjC stacks together.
+      - PyQt6==6.11.0
+      - PyQt6-Qt6==6.11.0
+      - PyQt6-sip==13.13.1
+      - pyobjc-core==12.2.1
+      - pyobjc-framework-Cocoa==12.2.1
+      - pyobjc-framework-Quartz==12.2.1
+      # Native APIs for credential storage, login items, and course reminders.
+      - pyobjc-framework-Security==12.2.1
+      - pyobjc-framework-ServiceManagement==12.2.1
+      - pyobjc-framework-UserNotifications==12.2.1
+      - cnlunar==0.2.4
+      - chinese-calendar==1.11.0
+      - requests==2.34.2
+      - cryptography==49.0.0
+      - pytest==9.1.0
+      - PyInstaller==6.22.3

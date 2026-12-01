@@ -6,17 +6,14 @@
 """
 from __future__ import annotations
 
+import sys
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtCore import QPoint, QRect, Qt, QTimer
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (
     QFrame,
-    QGraphicsBlurEffect,
-    QGraphicsPixmapItem,
-    QGraphicsScene,
     QHBoxLayout,
-    QLabel,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -28,10 +25,10 @@ from deskcal.core.storage import (
     load_calendar_interaction_mode,
     load_calendar_font_scale,
     load_calendar_scroll_sensitivity,
-    load_appearance,
     load_window_geometry,
     mark_main_tour_completed,
     normalize_calendar_font_scale,
+    remove_component_panel_geometry,
     save_calendar_font_scale,
     save_calendar_interaction_mode,
     save_calendar_scroll_sensitivity,
@@ -42,43 +39,15 @@ from deskcal.core.sync.gist_provider import GistSyncProvider
 from deskcal.services.sync_manager import SyncManager
 from deskcal.ui.config_panel.config_window import ConfigWindow
 from deskcal.ui.desktop_overlay.calendar_grid import COLS, ROWS, CalendarGrid
+from deskcal.ui.desktop_overlay.component_panel import ComponentPanel, retire_component
+from deskcal.ui.desktop_overlay.desktop_panel import DesktopPanel
 from deskcal.ui.desktop_overlay.sidebar_todo import SidebarTodo
-from deskcal.ui.desktop_overlay.widgets.registry import WIDGET_DEFINITIONS, WidgetConfigStore
+from deskcal.ui.desktop_overlay.widgets.registry import MAIN_PANEL_ID, WIDGET_DEFINITIONS, WidgetConfigStore, WidgetInstanceConfig
+from deskcal.ui.desktop_overlay.widgets.schedule_widget import ScheduleWidget
 from deskcal.ui.onboarding.guided_tour import GuidedTourOverlay, TOUR_VERSION
 from deskcal.ui.style_utils import make_scroll_area_transparent
 from deskcal.utils import crypto
 from deskcal.utils.monitor import compute_monitor_signature, compute_screen_signature, describe_screen
-
-PANEL_RADIUS = 16
-PANEL_COLOR = QColor(20, 20, 20, 230)
-BLUR_TINT_COLOR = QColor(20, 20, 20, 140)
-BLUR_RADIUS = 18
-
-# 整窗统一走 paintEvent 画圆角背板（见 OverlayWindow.paintEvent），子控件一律透明，
-# 这里只保留按钮/滚动条这些“样式无法直接画在背板上”的控件外观。
-WIDGET_QSS = """
-QPushButton {
-    background-color: rgba(255, 255, 255, 30);
-    color: #ffffff;
-    border: none;
-    border-radius: 4px;
-    padding: 4px 8px;
-}
-QPushButton:hover { background-color: rgba(255, 255, 255, 60); }
-QPushButton:checked { background-color: rgba(255, 255, 255, 90); }
-QScrollBar:vertical {
-    width: 4px;
-    background: transparent;
-    margin: 0px;
-}
-QScrollBar::handle:vertical {
-    background: rgba(255, 255, 255, 80);
-    border-radius: 2px;
-    min-height: 20px;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-"""
 
 DEFAULT_LEFT_AREA_WIDTH = 388
 DEFAULT_LEFT_TOP_RATIO = 0.58
@@ -103,197 +72,12 @@ MIN_CALENDAR_HEIGHT = CALENDAR_CHROME_HEIGHT + MIN_CELL_HEIGHT * ROWS
 MIN_WINDOW_WIDTH = MIN_LEFT_AREA_WIDTH + MIN_CALENDAR_WIDTH + OUTER_MARGIN + COLUMN_SPACING
 MIN_WINDOW_HEIGHT = max(MIN_CALENDAR_HEIGHT + OUTER_MARGIN, MIN_LEFT_TOP_HEIGHT + MIN_SCHEDULE_HEIGHT + GAP + OUTER_MARGIN)
 
-RESIZE_MARGIN = 8
-DIVIDER_HIT_MARGIN = 6
-DIVIDER_LINE_COLOR = QColor(255, 255, 255, 160)
-
-
-class AdjustModeOverlay(QWidget):
-    """解锁状态下盖住整个窗口的调整层：拖动空白处移动窗口，拖动边缘缩放。"""
-
-    def __init__(self, target: "OverlayWindow", parent=None):
-        super().__init__(parent)
-        self._target = target
-        self._drag_start_mouse = None
-        self._drag_start_geometry = None
-        self._resize_edges: set[str] = set()
-        self._backdrop: Optional[QPixmap] = None
-        self._dragging_divider: Optional[str] = None
-        self._divider_drag_start_mouse = None
-        self._divider_drag_start_value = 0
-
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setMouseTracking(True)
-
-        layout = QVBoxLayout(self)
-        label = QLabel("调整模式\n拖动空白处移动窗口 · 拖动边缘缩放 · 拖动分隔线调整区域大小 · 锁定后生效")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setStyleSheet("color: #ffffff; font-size: 14px; font-weight: bold; background: transparent;")
-        layout.addWidget(label)
-
-    def set_backdrop(self, pixmap: QPixmap) -> None:
-        """截一张当前窗口内容的快照、做高斯模糊，当作调整模式的磨砂玻璃底图。"""
-        scene = QGraphicsScene()
-        item = QGraphicsPixmapItem(pixmap)
-        blur = QGraphicsBlurEffect()
-        blur.setBlurRadius(BLUR_RADIUS)
-        item.setGraphicsEffect(blur)
-        scene.addItem(item)
-
-        blurred = QPixmap(pixmap.size())
-        blurred.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(blurred)
-        scene.render(painter)
-        painter.end()
-
-        self._backdrop = blurred
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        if self._backdrop is not None:
-            painter.drawPixmap(self.rect(), self._backdrop)
-        painter.fillRect(self.rect(), BLUR_TINT_COLOR)
-
-        pen = QPen(DIVIDER_LINE_COLOR)
-        pen.setWidth(2)
-        painter.setPen(pen)
-        divider_x = self._target.main_divider_x()
-        painter.drawLine(divider_x, 0, divider_x, self.height())
-        if self._target.has_schedule_panel():
-            divider_y = self._target.left_split_y()
-            painter.drawLine(0, divider_y, divider_x, divider_y)
-
-        painter.end()
-        super().paintEvent(event)
-
-    def _divider_at(self, pos) -> Optional[str]:
-        if abs(pos.x() - self._target.main_divider_x()) <= DIVIDER_HIT_MARGIN:
-            return "main"
-        if (
-            self._target.has_schedule_panel()
-            and pos.x() <= self._target.main_divider_x()
-            and abs(pos.y() - self._target.left_split_y()) <= DIVIDER_HIT_MARGIN
-        ):
-            return "left_split"
-        return None
-
-    def _edges_at(self, pos) -> set[str]:
-        edges: set[str] = set()
-        if pos.x() <= RESIZE_MARGIN:
-            edges.add("left")
-        elif pos.x() >= self.width() - RESIZE_MARGIN:
-            edges.add("right")
-        if pos.y() <= RESIZE_MARGIN:
-            edges.add("top")
-        elif pos.y() >= self.height() - RESIZE_MARGIN:
-            edges.add("bottom")
-        return edges
-
-    def _update_cursor(self, edges: set[str]) -> None:
-        diagonal_nw_se = {"left", "top"}, {"right", "bottom"}
-        diagonal_ne_sw = {"right", "top"}, {"left", "bottom"}
-        if edges in diagonal_nw_se:
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        elif edges in diagonal_ne_sw:
-            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
-        elif "left" in edges or "right" in edges:
-            self.setCursor(Qt.CursorShape.SizeHorCursor)
-        elif "top" in edges or "bottom" in edges:
-            self.setCursor(Qt.CursorShape.SizeVerCursor)
-        else:
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-
-    def mousePressEvent(self, event) -> None:
-        pos = event.position().toPoint()
-        divider = self._divider_at(pos)
-        if divider is not None:
-            self._dragging_divider = divider
-            self._divider_drag_start_mouse = event.globalPosition().toPoint()
-            self._divider_drag_start_value = (
-                self._target.left_area_width() if divider == "main" else self._target.left_top_height()
-            )
-            return
-
-        self._drag_start_mouse = event.globalPosition().toPoint()
-        self._drag_start_geometry = self._target.geometry()
-        self._resize_edges = self._edges_at(pos)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._dragging_divider is not None:
-            delta = event.globalPosition().toPoint() - self._divider_drag_start_mouse
-            if self._dragging_divider == "main":
-                self._target.set_left_area_width(self._divider_drag_start_value + delta.x())
-            else:
-                self._target.set_left_top_height(self._divider_drag_start_value + delta.y())
-            self.update()
-            return
-
-        if self._drag_start_mouse is None:
-            divider = self._divider_at(event.position().toPoint())
-            if divider == "main":
-                self.setCursor(Qt.CursorShape.SizeHorCursor)
-            elif divider == "left_split":
-                self.setCursor(Qt.CursorShape.SizeVerCursor)
-            else:
-                self._update_cursor(self._edges_at(event.position().toPoint()))
-            return
-
-        delta = event.globalPosition().toPoint() - self._drag_start_mouse
-        geo = self._drag_start_geometry
-
-        if self._resize_edges:
-            new_rect = QRect(geo)
-            if "left" in self._resize_edges:
-                new_rect.setLeft(geo.left() + delta.x())
-            if "right" in self._resize_edges:
-                new_rect.setRight(geo.right() + delta.x())
-            if "top" in self._resize_edges:
-                new_rect.setTop(geo.top() + delta.y())
-            if "bottom" in self._resize_edges:
-                new_rect.setBottom(geo.bottom() + delta.y())
-
-            min_width = self._target.minimumWidth()
-            min_height = self._target.minimumHeight()
-            if new_rect.width() < min_width:
-                if "left" in self._resize_edges:
-                    new_rect.setLeft(new_rect.right() - min_width)
-                else:
-                    new_rect.setRight(new_rect.left() + min_width)
-            if new_rect.height() < min_height:
-                if "top" in self._resize_edges:
-                    new_rect.setTop(new_rect.bottom() - min_height)
-                else:
-                    new_rect.setBottom(new_rect.top() + min_height)
-
-            self._target.setGeometry(new_rect)
-        else:
-            self._target.move(geo.topLeft() + delta)
-
-    def mouseReleaseEvent(self, event) -> None:
-        if self._dragging_divider is not None:
-            self._dragging_divider = None
-            self._divider_drag_start_mouse = None
-            return
-        self._drag_start_mouse = None
-        self._drag_start_geometry = None
-        self._resize_edges = set()
-        self._update_cursor(self._edges_at(event.position().toPoint()))
-
-
-class OverlayWindow(QWidget):
+class OverlayWindow(DesktopPanel):
     def __init__(self, store: TaskStore, parent=None):
         super().__init__(parent)
 
         self.setWindowTitle("DeskToDo")
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnBottomHint
-            | Qt.WindowType.Tool
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-        self.setStyleSheet(WIDGET_QSS)
         self._store = store
         self._left_area_width = DEFAULT_LEFT_AREA_WIDTH
         self._left_top_ratio = DEFAULT_LEFT_TOP_RATIO
@@ -304,10 +88,10 @@ class OverlayWindow(QWidget):
         self._screen_signal_connected = False
         self._restore_geometry()
 
-        self._panel_alpha = load_appearance().get("panel_alpha", PANEL_COLOR.alpha())
-
         self._widget_store = WidgetConfigStore()
         self._widget_store.load()
+        self._component_panels: dict[str, ComponentPanel] = {}
+        self._retiring_panels: set[ComponentPanel] = set()
         self._config_window: Optional[ConfigWindow] = None
 
         layout = QHBoxLayout(self)
@@ -366,31 +150,17 @@ class OverlayWindow(QWidget):
             self._sync_manager = SyncManager(store, provider, parent=self)
             self._sync_manager.data_changed.connect(self._on_sync_data_changed)
 
-        self._locked = True
-        self._adjust_overlay = AdjustModeOverlay(self, parent=self)
-        self._adjust_overlay.setGeometry(self.rect())
-        self._adjust_overlay.hide()
-
         self._tour_tray_hint_callback: Optional[Callable[[], None]] = None
         self._guided_tour = GuidedTourOverlay(self._guided_tour_anchor, parent=self)
         self._guided_tour.setGeometry(self.rect())
         self._guided_tour.dismissed.connect(self._mark_guided_tour_completed)
         self._guided_tour.stepChanged.connect(self._on_guided_tour_step_changed)
 
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), PANEL_RADIUS, PANEL_RADIUS)
-        panel_color = QColor(PANEL_COLOR.red(), PANEL_COLOR.green(), PANEL_COLOR.blue(), self._panel_alpha)
-        painter.fillPath(path, panel_color)
-        painter.end()
-        super().paintEvent(event)
-
     def set_panel_alpha(self, alpha: int) -> None:
-        self._panel_alpha = alpha
         save_appearance(panel_alpha=alpha)
-        self.update()
+        self.set_background_opacity(alpha)
+        for panel in self._component_panels.values():
+            panel.set_background_opacity(alpha)
 
     def _restore_geometry(self) -> None:
         self._monitor_signature = compute_monitor_signature()
@@ -412,6 +182,8 @@ class OverlayWindow(QWidget):
         self._monitor_signature = signature
         self._apply_saved_or_default_geometry()
         self._refresh_calendar_font_for_current_screen()
+        for panel in self._component_panels.values():
+            panel.restore_geometry()
 
     def _current_screen(self):
         return QGuiApplication.screenAt(self.frameGeometry().center()) or self.screen()
@@ -470,9 +242,20 @@ class OverlayWindow(QWidget):
             if on_screen:
                 self.setGeometry(candidate)
                 return
-        self.resize(1100, 700)
+        if sys.platform == "darwin":
+            available = QGuiApplication.primaryScreen().availableGeometry()
+            width = max(MIN_WINDOW_WIDTH, min(1100, available.width() - 24))
+            height = max(MIN_WINDOW_HEIGHT, min(700, available.height() - 24))
+            self.setGeometry(
+                available.x() + (available.width() - width) // 2,
+                available.y() + available.height() - height - 12,
+                width,
+                height,
+            )
+        else:
+            self.resize(1100, 700)
 
-    def persist_geometry(self) -> None:
+    def persist_geometry(self, *, include_components: bool = False) -> None:
         geo = self.geometry()
         save_window_geometry(
             self._monitor_signature,
@@ -483,11 +266,18 @@ class OverlayWindow(QWidget):
             self._left_area_width,
             round(self._left_top_ratio, 4),
             self._left_split_manual,
+            component_geometries={
+                panel_id: panel.geometry_values() for panel_id, panel in self._component_panels.items()
+            } if include_components else None,
         )
 
     def closeEvent(self, event) -> None:
-        self.persist_geometry()
+        self.persist_all_geometry()
         super().closeEvent(event)
+
+    def persist_all_geometry(self) -> None:
+        self._on_monitor_signature_maybe_changed()
+        self.persist_geometry(include_components=True)
 
     def left_area_width(self) -> int:
         return self._left_area_width
@@ -500,6 +290,9 @@ class OverlayWindow(QWidget):
 
     def left_split_y(self) -> int:
         return MARGIN + self.left_top_height() + GAP // 2
+
+    def has_widget_panel(self) -> bool:
+        return not self._left_container.isHidden()
 
     def has_schedule_panel(self) -> bool:
         return self._schedule_enabled
@@ -544,39 +337,89 @@ class OverlayWindow(QWidget):
         self._calendar.render()
         if self._sidebar is not None:
             self._sidebar.render()
+        for panel in self._component_panels.values():
+            panel.refresh_tasks()
 
     def render_widgets(self) -> None:
+        enabled_items = self._widget_store.enabled_items(MAIN_PANEL_ID)
+        show_widgets = bool(enabled_items)
+        refresh_adjustment = (
+            hasattr(self, "_adjust_overlay")
+            and self._adjust_overlay.isVisible()
+            and show_widgets != self.has_widget_panel()
+        )
+        if refresh_adjustment:
+            self._adjust_overlay.hide()
+
         while self._widget_area_layout.count() > 1:
             item = self._widget_area_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                widget.deleteLater()
+                retire_component(widget)
 
         while self._schedule_layout.count():
             item = self._schedule_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                widget.deleteLater()
+                retire_component(widget)
 
         self._sidebar = None
         self._schedule_enabled = False
-        for instance in self._widget_store.enabled_items():
-            if instance.type_id == "floating_todo":
-                self._sidebar = SidebarTodo(self._store)
-                self._enable_widget_settings(self._sidebar, instance.type_id)
-                self._widget_area_layout.insertWidget(self._widget_area_layout.count() - 1, self._sidebar)
-                continue
-            definition = WIDGET_DEFINITIONS[instance.type_id]
-            if definition.widget_class is None:
-                continue
-            widget = definition.widget_class(instance.config)
-            self._enable_widget_settings(widget, instance.type_id)
+        for instance in enabled_items:
+            widget = self._create_widget(instance)
+            if isinstance(widget, SidebarTodo):
+                self._sidebar = widget
             if instance.type_id == "schedule":
                 self._schedule_layout.addWidget(widget)
                 self._schedule_enabled = True
                 continue
             self._widget_area_layout.insertWidget(self._widget_area_layout.count() - 1, widget)
+        self._left_container.setVisible(show_widgets)
         self._apply_left_split()
+        if refresh_adjustment:
+            super().set_locked(False)
+        self._render_component_panels()
+
+    def _create_widget(self, instance: WidgetInstanceConfig) -> QWidget:
+        if instance.type_id == "floating_todo":
+            widget = SidebarTodo(self._store)
+        else:
+            widget = WIDGET_DEFINITIONS[instance.type_id].widget_class(instance.config)
+        self._enable_widget_settings(widget, instance.type_id)
+        if isinstance(widget, ScheduleWidget):
+            widget.config_changed.connect(lambda config: self._save_schedule_config(instance, config))
+        return widget
+
+    def _save_schedule_config(self, instance: WidgetInstanceConfig, config: dict) -> None:
+        instance.config = config
+        self._widget_store.save()
+
+    def _render_component_panels(self) -> None:
+        definitions = self._widget_store.component_panels
+        for panel_id in self._component_panels.keys() - definitions.keys():
+            panel = self._component_panels.pop(panel_id)
+            self._retiring_panels.add(panel)
+            panel.destroyed.connect(lambda _object=None, retired=panel: self._retiring_panels.discard(retired))
+            panel.dispose()
+            remove_component_panel_geometry(panel_id)
+
+        for index, (panel_id, name) in enumerate(definitions.items()):
+            panel = self._component_panels.get(panel_id)
+            if panel is None:
+                panel = ComponentPanel(panel_id, name, self, index)
+                self._component_panels[panel_id] = panel
+                panel.render_components(self._widget_store.enabled_items(panel_id), self._create_widget)
+                panel.setVisible(self.isVisible())
+                if not self.is_locked():
+                    panel.set_locked(False)
+            else:
+                panel.setWindowTitle(name)
+                panel.render_components(self._widget_store.enabled_items(panel_id), self._create_widget)
+
+    def set_locked(self, locked: bool) -> None:
+        super().set_locked(locked)
+        for panel in self._component_panels.values():
+            panel.set_locked(locked)
 
     def _enable_widget_settings(self, widget: QWidget, type_id: str) -> None:
         widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -600,6 +443,7 @@ class OverlayWindow(QWidget):
                 on_calendar_interaction_mode_changed=self._set_calendar_interaction_mode,
                 current_calendar_scroll_sensitivity=load_calendar_scroll_sensitivity(),
                 on_calendar_scroll_sensitivity_changed=self._set_calendar_scroll_sensitivity,
+                on_save_desktop_layout=self.persist_all_geometry,
             )
         self._config_window.show()
         self._config_window.raise_()
@@ -614,7 +458,6 @@ class OverlayWindow(QWidget):
         super().resizeEvent(event)
         if not hasattr(self, "_left_container"):
             return  # 构造阶段 _restore_geometry() 里的 resize() 也会触发这个事件，那时子控件还没建好
-        self._adjust_overlay.setGeometry(self.rect())
         if hasattr(self, "_guided_tour"):
             self._guided_tour.setGeometry(self.rect())
         self.set_left_area_width(self._left_area_width)
@@ -622,29 +465,22 @@ class OverlayWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        for panel in self._component_panels.values():
+            panel.show()
         window_handle = self.windowHandle()
         if window_handle is not None and not self._screen_signal_connected:
             window_handle.screenChanged.connect(lambda _screen: self._refresh_calendar_font_for_current_screen())
             self._screen_signal_connected = True
         self._refresh_calendar_font_for_current_screen()
 
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        for panel in self._component_panels.values():
+            panel.hide()
+
     def moveEvent(self, event) -> None:
         super().moveEvent(event)
         self._refresh_calendar_font_for_current_screen()
-
-    def set_locked(self, locked: bool) -> None:
-        self._locked = locked
-        if locked:
-            self._adjust_overlay.hide()
-            self.persist_geometry()
-        else:
-            self._adjust_overlay.set_backdrop(self.grab())
-            self._adjust_overlay.setGeometry(self.rect())
-            self._adjust_overlay.show()
-            self._adjust_overlay.raise_()
-
-    def is_locked(self) -> bool:
-        return self._locked
 
     def set_tour_tray_hint_callback(self, callback: Callable[[], None]) -> None:
         self._tour_tray_hint_callback = callback

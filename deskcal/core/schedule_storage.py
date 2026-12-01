@@ -95,6 +95,7 @@ class ScheduleStore:
             duplicate.add_course(
                 CourseEntry.create(
                     code=course.code,
+                    section=course.section,
                     title=course.title,
                     instructor=course.instructor,
                     location=course.location,
@@ -104,6 +105,7 @@ class ScheduleStore:
                     color=course.color,
                     notes=course.notes,
                     course_resource=course.course_resource,
+                    resources=course.resources,
                 )
             )
         self.add_term(duplicate)

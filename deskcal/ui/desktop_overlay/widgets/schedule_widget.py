@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from typing import Optional
 
+from PyQt6.QtCore import QRect, pyqtSignal
 from PyQt6.QtWidgets import QDialog, QMenu, QMessageBox, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from deskcal.core.schedule_storage import ScheduleStore
-from deskcal.ui.schedule.course_resource import open_course_resource
+from deskcal.ui.schedule.course_resource import CourseResourcePopup, open_course_resource
 from deskcal.ui.schedule.schedule_grid import ScheduleGrid
 from deskcal.ui.schedule.schedule_settings import ScheduleSettingsDialog
 from deskcal.ui.schedule.schedule_window import ScheduleWindow
@@ -22,6 +23,8 @@ def default_schedule_config() -> dict:
 
 
 class ScheduleWidget(QWidget):
+    config_changed = pyqtSignal(dict)
+
     def __init__(self, config: dict, parent=None):
         super().__init__(parent)
         self.setStyleSheet(
@@ -100,26 +103,30 @@ class ScheduleWidget(QWidget):
         self._refresh()
 
     def _persist_config(self) -> None:
-        # 延迟导入避免 registry 在注册 ScheduleWidget 时产生循环依赖。
-        from deskcal.ui.desktop_overlay.widgets.registry import WidgetConfigStore
+        self.config_changed.emit(dict(self._config))
 
-        widget_store = WidgetConfigStore()
-        widget_store.load()
-        for index, item in enumerate(widget_store.items):
-            if item.type_id == "schedule":
-                widget_store.update_config(index, dict(self._config))
-                widget_store.save()
-                return
+    def retire(self) -> None:
+        if self._window is not None:
+            self._window.close()
+        self.hide()
+        self.deleteLater()
 
-    def _open_schedule_for_course(self, course_id: str) -> None:
+    def _open_schedule_for_course(self, course_id: str, anchor: QRect) -> None:
         term = self._active_term()
         course = term.get_course(course_id) if term else None
-        if course and course.course_resource:
-            opened, error = open_course_resource(course.course_resource)
-            if opened:
-                return
+        links = course.resource_links() if course else []
+        if len(links) > 1:
+            CourseResourcePopup(self, links, lambda target: self._open_resource(target, course_id)).show_at(anchor)
+        elif links:
+            self._open_resource(links[0].target, course_id)
+        else:
+            self._open_schedule(course_id)
+
+    def _open_resource(self, target: str, course_id: str) -> None:
+        opened, error = open_course_resource(target)
+        if not opened:
             QMessageBox.warning(self, "无法打开课程资料", error)
-        self._open_schedule(course_id)
+            self._open_schedule(course_id)
 
     def _open_schedule(self, course_id: Optional[str] = None) -> None:
         if self._window is None:
