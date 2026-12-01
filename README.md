@@ -34,6 +34,10 @@ DeskToDo 把月历、待办和课表放在桌面上。面板位于壁纸上方�
 
 备份前先退出应用，再复制数据目录。换设备时可重新配置 Gist Token。
 
+## 待办
+
+- [ ] 将 macOS 版的多独立桌面面板功能移植到 Windows。当前 Windows 版只有一个桌面面板。
+
 ## 源码与构建
 
 - **macOS**：[源码分支 `codex/macos-port`](https://github.com/ShawnXu01/DeskToDo/tree/codex/macos-port) · [构建指南](https://github.com/ShawnXu01/DeskToDo/blob/codex/macos-port/docs/macos.md#开发和构建)
