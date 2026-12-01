@@ -1,16 +1,19 @@
 # DeskToDo
 
-面向 Windows 的桌面日历、待办与课表工具。
+面向 Windows 和 macOS 的桌面日历、待办与课表工具。
 
 DeskToDo 常驻在桌面壁纸上方、普通窗口下方，把月历、日期任务、无日期待办、课程表和常用信息组件集中在一个可调整的桌面面板中。程序通过系统托盘运行，默认不抢占普通窗口；布局、外观和数据均保存在当前 Windows 用户目录下。
 
 当前版本：**v1.8**
 
-[下载最新版](https://github.com/ShawnXu01/DeskToDo/releases/latest) · [完整用户指南](USER_GUIDE.md) · [已知问题](docs/known-issues.md)
+[所有版本](https://github.com/ShawnXu01/DeskToDo/releases) · [Windows 已知问题](docs/known-issues.md)
 
-> DeskToDo 当前专为 Windows 开发和测试。项目使用 Windows DPAPI（Data Protection API，数据保护 API）保存 GitHub Token，并通过 Windows 注册表管理开机自启动。
+| 平台 | 安装包 | 源码与使用指南 |
+| --- | --- | --- |
+| Windows | [DeskToDo-Setup-1.8.exe](https://github.com/ShawnXu01/DeskToDo/releases/tag/v1.8) | [Windows 用户指南](USER_GUIDE.md) |
+| macOS（Apple 芯片） | [DeskToDo-1.8-macOS-arm64.dmg](https://github.com/ShawnXu01/DeskToDo/releases/tag/v1.8-macos) | [macOS 源码与功能](https://github.com/ShawnXu01/DeskToDo/tree/codex/macos-port) · [安装指南](https://github.com/ShawnXu01/DeskToDo/blob/codex/macos-port/docs/macos.md) |
 
-macOS 适配代码维护在 `codex/macos-port` 分支，并随 Windows 产品功能同步到相同版本。macOS 原生桌面层级和安装包仍需在 Mac 实机上验证；在验证完成前不提供正式 macOS 下载包。发布流程见 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)。
+macOS 版支持独立桌面面板、多资料课表、按显示器组合保存布局，以及登录自动启动。两端可通过 GitHub Gist 同步日期任务和无日期待办。下文介绍 Windows 版。
 
 ## 功能概览
 
