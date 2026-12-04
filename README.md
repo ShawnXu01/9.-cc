@@ -6,7 +6,7 @@ DeskToDo 把月历、待办和课表放在桌面上。面板位于壁纸上方�
 
 | 平台 | 已公开版本 | 下载安装包 | 使用指南 |
 | --- | --- | --- | --- |
-| macOS（Apple 芯片，macOS 13 或更新版本） | 2.1（修订版） | [下载 .dmg](https://github.com/ShawnXu01/DeskToDo/releases/download/v2.1-macos-r2/DeskToDo-2.1-macOS-arm64.dmg) · [macOS 发布说明](https://github.com/ShawnXu01/DeskToDo/releases/tag/v2.1-macos-r2) | [macOS 使用指南](https://github.com/ShawnXu01/DeskToDo/blob/codex/macos-port/docs/macos.md) |
+| macOS（Apple 芯片，macOS 13 或更新版本） | 2.1（第 3 次发布） | [下载 .dmg](https://github.com/ShawnXu01/DeskToDo/releases/download/v2.1-macos-r3/DeskToDo-2.1-macOS-arm64.dmg) · [macOS 发布说明](https://github.com/ShawnXu01/DeskToDo/releases/tag/v2.1-macos-r3) | [macOS 使用指南](https://github.com/ShawnXu01/DeskToDo/blob/codex/macos-port/docs/macos.md) |
 | Windows（x64 兼容） | 1.8 | [下载 .exe](https://github.com/ShawnXu01/DeskToDo/releases/download/v1.8/DeskToDo-Setup-1.8.exe) · [Windows 发布说明](https://github.com/ShawnXu01/DeskToDo/releases/tag/v1.8) | [Windows 用户指南](https://github.com/ShawnXu01/DeskToDo/blob/master/USER_GUIDE.md) |
 
 - **macOS**：打开 `.dmg`，把 `DeskToDo.app` 拖入「应用程序」，推出磁盘映像，再从「应用程序」启动。安装包内置运行环境。此版本尚未经过 Apple 公证，首次打开如果被拦截，请先核对下载来源，再按 [Apple 的说明](https://support.apple.com/zh-cn/102445) 处理。
@@ -23,7 +23,7 @@ DeskToDo 把月历、待办和课表放在桌面上。面板位于壁纸上方�
 - **桌面组件**：可按需启用课表、待办、时钟、天气、倒计时和进度条。macOS 可创建多个独立面板，例如右侧放月历、左侧放课表。
 - **桌面布局**：解锁后可拖动和缩放。位置和尺寸按显示器组合保存。macOS 桌面面板留在主显示器的桌面空间，首次接入新的显示器组合时优先沿用主屏已有布局。「显示屏设置」可以一次保存所有面板。
 
-启动后，从 **macOS 菜单栏** 或 **Windows 通知区域** 的 DeskToDo 图标打开设置、锁定桌面位置或退出应用。
+在 **macOS 菜单栏** 单击 DeskToDo 图标展开菜单，再选择「打开设置面板」。**Windows 通知区域** 的 DeskToDo 图标也提供设置、锁定位置和退出等操作。
 
 ## 跨设备同步与本地数据
 
@@ -46,6 +46,7 @@ Windows 当前版本为 **1.8**。以下功能已在 macOS **2.1** 提供，待�
 - [ ] 多个独立的桌面面板，以及按显示器组合保存整组面板布局。
 - [ ] 首次接入新的显示器组合时，优先沿用同一主屏的已有布局，并为没有位置记录的面板留出空间。
 - [ ] 验证独立面板在外接屏切换时仍留在主显示器，并检查 Windows 窗口贴靠在布局锁定时是否会移动或缩放面板。
+- [ ] 移植日程列表时，验证浅色和深色主题下的任务区透明度。
 
 ## 源码与构建
 
