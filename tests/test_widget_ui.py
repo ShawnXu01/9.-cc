@@ -29,6 +29,7 @@ from deskcal.ui.desktop_overlay.calendar_grid import (
     ScrollMonthSection,
     shifted_month,
 )
+from deskcal.ui.desktop_overlay.desktop_panel import DesktopPanel
 from deskcal.ui.desktop_overlay.overlay_window import OverlayWindow
 from deskcal.ui.desktop_overlay.task_chip import TaskChipWidget
 from deskcal.ui.desktop_overlay.task_details import TaskDetailsPopup
@@ -654,15 +655,16 @@ def test_macos_display_change_reuses_primary_layout_and_restores_saved_dual_layo
         assert window.geometry() == QRect(*calendar_geometry)
         assert panel.geometry() == QRect(*schedule_geometry)
 
+        external_calendar = (372, -1000, 1127, 827)
         external_geometry = (16, -600, 340, 470)
-        panel.setGeometry(*external_geometry)
-        window.persist_all_geometry()
+        save_window_geometry(dual, *external_calendar, 260, 0.61, True)
+        save_component_panel_geometry(panel_id, dual, list(external_geometry))
         screens.pop()
         window._on_monitor_signature_maybe_changed()
         assert panel.geometry() == QRect(*schedule_geometry)
         screens.append(external)
         window._on_monitor_signature_maybe_changed()
-        assert panel.geometry() == QRect(*external_geometry)
+        assert panel.geometry() == QRect(*schedule_geometry)
         assert window.geometry() == QRect(*calendar_geometry)
 
         external.frame.moveTo(-2560, 0)
@@ -675,12 +677,69 @@ def test_macos_display_change_reuses_primary_layout_and_restores_saved_dual_layo
         assert panel.geometry() == QRect(*schedule_geometry)
         _, panel_profiles = list_desktop_layouts()
         assert panel_profiles[panel_id][dual] == list(external_geometry)
+
+        # The published 2.1 could save an overhanging Split View frame on exit.
+        save_window_geometry(single, 0, 64, 1000, 929, 260, 0.61, True)
+        screens.pop()
+        window._on_monitor_signature_maybe_changed()
+        assert primary.availableGeometry().contains(window.geometry())
+        assert panel.geometry() == QRect(*schedule_geometry)
+        assert not window.geometry().intersects(panel.geometry())
     finally:
         window.close()
         panel.deleteLater()
         app.sendPostedEvents(panel, QEvent.Type.DeferredDelete)
         window.deleteLater()
         app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop placement")
+def test_desktop_panel_adjusts_only_when_unlocked_and_stays_on_primary_display(app):
+    class Panel(DesktopPanel):
+        def persist_geometry(self):
+            pass
+
+    primary = QGuiApplication.primaryScreen().availableGeometry()
+    panel = Panel()
+    QVBoxLayout(panel).addWidget(QLabel("Desktop panel"))
+    panel.setMinimumSize(200, 150)
+    panel.setGeometry(primary.x() + 100, primary.y() + 100, 300, 220)
+    panel.show()
+    try:
+        handle = panel._adjust_overlay
+        original = panel.geometry()
+
+        def drag(start: QPoint, delta: QPoint, *, lock_during_drag: bool = False) -> None:
+            global_start = handle.mapToGlobal(start)
+            for kind, local, point, buttons in (
+                (QEvent.Type.MouseButtonPress, start, global_start, Qt.MouseButton.LeftButton),
+                (QEvent.Type.MouseMove, start + delta, global_start + delta, Qt.MouseButton.LeftButton),
+                (QEvent.Type.MouseButtonRelease, start + delta, global_start + delta, Qt.MouseButton.NoButton),
+            ):
+                button = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseMove else Qt.MouseButton.LeftButton
+                event = QMouseEvent(kind, QPointF(local), QPointF(point), button, buttons, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(handle, event)
+                if kind == QEvent.Type.MouseButtonPress and lock_during_drag:
+                    panel.set_locked(True)
+
+        drag(QPoint(100, 80), QPoint(-5000, -5000))
+        drag(QPoint(panel.width() - 1, 50), QPoint(5000, 0))
+        assert panel.geometry() == original
+
+        panel.set_locked(False)
+        drag(QPoint(100, 80), QPoint(-5000, -5000))
+        assert panel.geometry().topLeft() == primary.topLeft()
+        assert panel.size() == original.size()
+        drag(QPoint(panel.width() - 1, panel.height() - 1), QPoint(5000, 5000))
+        assert panel.geometry() == primary
+
+        drag(QPoint(1, 50), QPoint(100, 0), lock_during_drag=True)
+        assert panel.is_locked()
+        assert panel.geometry() == primary
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.sendPostedEvents(panel, QEvent.Type.DeferredDelete)
 
 
 def test_desktop_course_tooltip_and_named_resource_popup(app, tmp_path, monkeypatch):

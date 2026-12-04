@@ -151,6 +151,9 @@ class AdjustModeOverlay(QWidget):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def mousePressEvent(self, event) -> None:
+        if self._target.is_locked() or event.button() != Qt.MouseButton.LeftButton:
+            event.ignore()
+            return
         pos = event.position().toPoint()
         divider = self._divider_at(pos)
         if divider is not None:
@@ -166,6 +169,11 @@ class AdjustModeOverlay(QWidget):
         self._resize_edges = self._edges_at(pos)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._target.is_locked():
+            return
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            self._clear_drag()
+
         if self._dragging_divider is not None:
             delta = event.globalPosition().toPoint() - self._divider_drag_start_mouse
             if self._dragging_divider == "main":
@@ -203,28 +211,36 @@ class AdjustModeOverlay(QWidget):
             min_height = self._target.minimumHeight()
             if new_rect.width() < min_width:
                 if "left" in self._resize_edges:
-                    new_rect.setLeft(new_rect.right() - min_width)
+                    new_rect.setLeft(new_rect.right() - min_width + 1)
                 else:
-                    new_rect.setRight(new_rect.left() + min_width)
+                    new_rect.setWidth(min_width)
             if new_rect.height() < min_height:
                 if "top" in self._resize_edges:
-                    new_rect.setTop(new_rect.bottom() - min_height)
+                    new_rect.setTop(new_rect.bottom() - min_height + 1)
                 else:
-                    new_rect.setBottom(new_rect.top() + min_height)
+                    new_rect.setHeight(min_height)
 
-            self._target.setGeometry(new_rect)
+            self._target.setGeometry(self._target.fit_to_desktop(new_rect, resizing=True))
         else:
-            self._target.move(geo.topLeft() + delta)
+            self._target.move(self._target.fit_to_desktop(geo.translated(delta)).topLeft())
 
     def mouseReleaseEvent(self, event) -> None:
-        if self._dragging_divider is not None:
-            self._dragging_divider = None
-            self._divider_drag_start_mouse = None
+        if event.button() != Qt.MouseButton.LeftButton:
+            event.ignore()
             return
+        self._clear_drag()
+        self._update_cursor(self._edges_at(event.position().toPoint()))
+
+    def hideEvent(self, event) -> None:
+        self._clear_drag()
+        super().hideEvent(event)
+
+    def _clear_drag(self) -> None:
+        self._dragging_divider = None
+        self._divider_drag_start_mouse = None
         self._drag_start_mouse = None
         self._drag_start_geometry = None
         self._resize_edges = set()
-        self._update_cursor(self._edges_at(event.position().toPoint()))
 
 
 class DesktopPanel(QWidget):
@@ -259,6 +275,18 @@ class DesktopPanel(QWidget):
 
     def has_widget_panel(self) -> bool:
         return False
+
+    def fit_to_desktop(self, candidate: QRect, *, resizing: bool = False) -> QRect:
+        if sys.platform != "darwin":
+            return candidate
+        available = QGuiApplication.primaryScreen().availableGeometry()
+        if resizing and available.intersects(candidate):
+            candidate = candidate.intersected(available)
+        width = max(self.minimumWidth(), min(candidate.width(), available.width()))
+        height = max(self.minimumHeight(), min(candidate.height(), available.height()))
+        x = max(available.left(), min(candidate.x(), available.right() - width + 1))
+        y = max(available.top(), min(candidate.y(), available.bottom() - height + 1))
+        return QRect(x, y, width, height)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)

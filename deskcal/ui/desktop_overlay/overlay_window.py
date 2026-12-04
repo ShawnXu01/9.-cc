@@ -252,6 +252,14 @@ class OverlayWindow(DesktopPanel):
             primary = QGuiApplication.primaryScreen()
             available = primary.availableGeometry()
             primary_signature = screen_layout_signature(primary)
+            if saved is not None:
+                candidate = self._saved_geometry(saved)
+                if not available.intersects(candidate) or (
+                    not available.contains(candidate)
+                    and self._overlaps_saved_component(candidate, components, self._monitor_signature)
+                ):
+                    # An older version could save the calendar's tile frame at exit.
+                    saved = None
             if (
                 saved is not None
                 and "|" in self._monitor_signature
@@ -274,11 +282,7 @@ class OverlayWindow(DesktopPanel):
                     candidate = self._saved_geometry(profile)
                     if not available.contains(candidate):
                         continue
-                    if not self._use_saved_layout and any(
-                        candidate.intersects(QRect(*panel_profiles[signature]))
-                        for panel_id, panel_profiles in components.items()
-                        if panel_id in self._widget_store.component_panels and signature in panel_profiles
-                    ):
+                    if self._overlaps_saved_component(candidate, components, signature):
                         continue
                     saved = profile
                     self._fallback_layout_signature = signature
@@ -294,11 +298,11 @@ class OverlayWindow(DesktopPanel):
             self._left_split_manual = bool(saved.get("left_split_manual", False))
 
             candidate = self._saved_geometry(saved)
-            on_screen = any(
+            on_screen = available.intersects(candidate) if available is not None else any(
                 screen.availableGeometry().intersects(candidate) for screen in QGuiApplication.screens()
             )
             if on_screen:
-                self.setGeometry(candidate)
+                self.setGeometry(self.fit_to_desktop(candidate))
                 if hasattr(self, "_left_container"):
                     self.set_left_area_width(self._left_area_width)
                     self._apply_left_split()
@@ -309,7 +313,7 @@ class OverlayWindow(DesktopPanel):
                 # Leave room for an independent panel to the left of the calendar.
                 reserve = min(DEFAULT_COMPONENT_WIDTH, component_space) + 2 * DESKTOP_MARGIN
                 available.adjust(reserve, 0, 0, 0)
-            self.setGeometry(self._default_calendar_geometry(available))
+            self.setGeometry(self.fit_to_desktop(self._default_calendar_geometry(available)))
         else:
             self.resize(1100, 700)
 
@@ -328,6 +332,13 @@ class OverlayWindow(DesktopPanel):
                 return False
             overlaps = overlaps or calendar.intersects(panel)
         return overlaps
+
+    def _overlaps_saved_component(self, calendar: QRect, components: dict, signature: str) -> bool:
+        return any(
+            calendar.intersects(QRect(*panel_profiles[signature]))
+            for panel_id, panel_profiles in components.items()
+            if panel_id in self._widget_store.component_panels and signature in panel_profiles
+        )
 
     @staticmethod
     def _default_calendar_geometry(available: QRect) -> QRect:

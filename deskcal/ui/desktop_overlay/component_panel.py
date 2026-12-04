@@ -12,6 +12,7 @@ from deskcal.ui.desktop_overlay.sidebar_todo import SidebarTodo
 from deskcal.ui.desktop_overlay.widgets.schedule_widget import ScheduleWidget
 from deskcal.ui.desktop_overlay.widgets.weather_widget import WeatherWidget
 from deskcal.ui.style_utils import make_scroll_area_transparent
+from deskcal.utils.monitor import screen_layout_signature
 
 
 MIN_COMPONENT_WIDTH = 240
@@ -72,23 +73,35 @@ class ComponentPanel(DesktopPanel):
         self, signature: str, fallback_signature: str | None, *, use_saved_layout: bool,
     ) -> None:
         self._monitor_signature = signature
-        available = QGuiApplication.primaryScreen().availableGeometry()
+        primary = QGuiApplication.primaryScreen()
+        available = primary.availableGeometry()
+        macos = sys.platform == "darwin"
         saved = load_component_panel_geometry(self.panel_id, signature) if use_saved_layout else None
         if saved:
             candidate = QRect(*saved)
-            for screen in QGuiApplication.screens():
-                if screen.availableGeometry().contains(candidate):
-                    self.setGeometry(candidate)
-                    return
+            if macos and available.intersects(candidate):
+                self.setGeometry(self.fit_to_desktop(candidate))
+                return
+            if not macos and any(
+                screen.availableGeometry().contains(candidate) for screen in QGuiApplication.screens()
+            ):
+                self.setGeometry(candidate)
+                return
+        if macos and fallback_signature is None:
+            primary_signature = screen_layout_signature(primary)
+            if primary_signature != signature:
+                fallback_signature = primary_signature
         if fallback_signature is not None:
             saved = load_component_panel_geometry(self.panel_id, fallback_signature)
-            if saved and available.contains(QRect(*saved)):
-                self.setGeometry(*saved)
-                return
+            if saved:
+                candidate = QRect(*saved)
+                if available.contains(candidate) and not candidate.intersects(self._calendar.geometry()):
+                    self.setGeometry(candidate)
+                    return
 
         calendar = self._calendar.geometry()
         offset = (self._index % 8) * 18
-        if sys.platform == "darwin":
+        if macos:
             margin = DESKTOP_MARGIN
             usable = available.adjusted(margin, margin, -margin, -margin)
             occupied = calendar.adjusted(-margin, -margin, margin, margin).intersected(usable)
@@ -110,7 +123,7 @@ class ComponentPanel(DesktopPanel):
                     self.setGeometry(x, y, width, height)
                     return
 
-        self.setGeometry(default_component_geometry(calendar, available, self._index))
+        self.setGeometry(self.fit_to_desktop(default_component_geometry(calendar, available, self._index)))
 
     def geometry_values(self) -> list[int]:
         rect = self.geometry()

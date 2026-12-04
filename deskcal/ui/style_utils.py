@@ -11,8 +11,10 @@ from PyQt6.QtWidgets import QLabel, QScrollArea
 
 
 def make_scroll_area_transparent(scroll_area: QScrollArea) -> None:
-    scroll_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-    scroll_area.viewport().setStyleSheet("background: transparent;")
+    scroll_area.setStyleSheet(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }"
+    )
 
 
 class ElidingLabel(QLabel):
