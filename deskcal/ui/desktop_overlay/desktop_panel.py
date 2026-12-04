@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from typing import Optional
 
-from PyQt6.QtCore import QRect, QRectF, Qt, QTimer
+from PyQt6.QtCore import QRect, QRectF, Qt
 from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene, QLabel, QVBoxLayout, QWidget
 
@@ -233,6 +233,7 @@ class DesktopPanel(QWidget):
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
         if sys.platform == "darwin":
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         else:
             flags |= Qt.WindowType.WindowStaysOnBottomHint
         self.setWindowFlags(flags)
@@ -250,7 +251,7 @@ class DesktopPanel(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if sys.platform == "darwin" and QGuiApplication.platformName() == "cocoa":
-            QTimer.singleShot(0, self._restore_desktop_level)
+            apply_desktop_level(self)
 
     def set_background_opacity(self, alpha: int) -> None:
         self._panel_alpha = alpha
@@ -268,10 +269,6 @@ class DesktopPanel(QWidget):
         painter.fillPath(path, panel_color)
         painter.end()
         super().paintEvent(event)
-
-    def _restore_desktop_level(self) -> None:
-        if self.isVisible():
-            apply_desktop_level(self)
 
     def set_locked(self, locked: bool) -> None:
         self._locked = locked

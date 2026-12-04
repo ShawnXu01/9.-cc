@@ -1,5 +1,7 @@
 """An independently positioned desktop panel for non-calendar components."""
 
+import sys
+
 from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
@@ -10,7 +12,25 @@ from deskcal.ui.desktop_overlay.sidebar_todo import SidebarTodo
 from deskcal.ui.desktop_overlay.widgets.schedule_widget import ScheduleWidget
 from deskcal.ui.desktop_overlay.widgets.weather_widget import WeatherWidget
 from deskcal.ui.style_utils import make_scroll_area_transparent
-from deskcal.utils.monitor import compute_monitor_signature
+
+
+MIN_COMPONENT_WIDTH = 240
+DEFAULT_COMPONENT_WIDTH = 320
+DESKTOP_MARGIN = 12
+
+
+def default_component_geometry(calendar: QRect, available: QRect, index: int) -> QRect:
+    """The original bottom-left placement, also used when no adjacent space fits."""
+    offset = (index % 8) * 18
+    left_space = calendar.left() - available.left() - 2 * DESKTOP_MARGIN
+    width = min(340, left_space) if left_space >= MIN_COMPONENT_WIDTH else DEFAULT_COMPONENT_WIDTH
+    height = min(440, available.height() - 2 * DESKTOP_MARGIN)
+    return QRect(
+        available.x() + DESKTOP_MARGIN + offset,
+        available.bottom() + 1 - height - DESKTOP_MARGIN - offset,
+        width,
+        height,
+    )
 
 
 def retire_component(widget: QWidget) -> None:
@@ -30,7 +50,7 @@ class ComponentPanel(DesktopPanel):
         self._monitor_signature = ""
         self._rendered = None
         self.setWindowTitle(name)
-        self.setMinimumSize(240, 150)
+        self.setMinimumSize(MIN_COMPONENT_WIDTH, 150)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -47,27 +67,50 @@ class ComponentPanel(DesktopPanel):
         self._components = QVBoxLayout(content)
         self._components.setContentsMargins(0, 0, 0, 0)
         self._components.setSpacing(8)
-        self.restore_geometry()
 
-    def restore_geometry(self) -> None:
-        signature = compute_monitor_signature()
-        if self._monitor_signature == signature:
-            return
+    def restore_geometry(
+        self, signature: str, fallback_signature: str | None, *, use_saved_layout: bool,
+    ) -> None:
         self._monitor_signature = signature
-        saved = load_component_panel_geometry(self.panel_id, signature)
+        available = QGuiApplication.primaryScreen().availableGeometry()
+        saved = load_component_panel_geometry(self.panel_id, signature) if use_saved_layout else None
         if saved:
             candidate = QRect(*saved)
             for screen in QGuiApplication.screens():
                 if screen.availableGeometry().contains(candidate):
                     self.setGeometry(candidate)
                     return
+        if fallback_signature is not None:
+            saved = load_component_panel_geometry(self.panel_id, fallback_signature)
+            if saved and available.contains(QRect(*saved)):
+                self.setGeometry(*saved)
+                return
 
-        available = QGuiApplication.primaryScreen().availableGeometry()
-        left_space = self._calendar.geometry().left() - available.left() - 24
-        width = min(340, left_space) if left_space >= 240 else 320
-        height = min(440, available.height() - 24)
+        calendar = self._calendar.geometry()
         offset = (self._index % 8) * 18
-        self.setGeometry(available.x() + 12 + offset, available.y() + available.height() - height - 12 - offset, width, height)
+        if sys.platform == "darwin":
+            margin = DESKTOP_MARGIN
+            usable = available.adjusted(margin, margin, -margin, -margin)
+            occupied = calendar.adjusted(-margin, -margin, margin, margin).intersected(usable)
+            if occupied.isEmpty():
+                spaces = (usable,)
+            else:
+                spaces = (
+                    QRect(usable.x(), usable.y(), occupied.x() - usable.x(), usable.height()),
+                    QRect(occupied.right() + 1, usable.y(), usable.right() - occupied.right(), usable.height()),
+                    QRect(usable.x(), usable.y(), usable.width(), occupied.y() - usable.y()),
+                    QRect(usable.x(), occupied.bottom() + 1, usable.width(), usable.bottom() - occupied.bottom()),
+                )
+            for space in spaces:
+                if space.width() >= self.minimumWidth() and space.height() >= self.minimumHeight():
+                    width = min(DEFAULT_COMPONENT_WIDTH, space.width())
+                    height = min(440, space.height())
+                    x = space.x() + min(offset, space.width() - width)
+                    y = space.bottom() + 1 - height - min(offset, space.height() - height)
+                    self.setGeometry(x, y, width, height)
+                    return
+
+        self.setGeometry(default_component_geometry(calendar, available, self._index))
 
     def geometry_values(self) -> list[int]:
         rect = self.geometry()

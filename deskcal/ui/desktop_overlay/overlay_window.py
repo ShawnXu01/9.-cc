@@ -22,10 +22,10 @@ from PyQt6.QtWidgets import (
 from deskcal.core.storage import (
     TaskStore,
     get_main_tour_completed_version,
-    load_calendar_interaction_mode,
+    list_desktop_layouts,
     load_calendar_font_scale,
+    load_calendar_interaction_mode,
     load_calendar_scroll_sensitivity,
-    load_window_geometry,
     mark_main_tour_completed,
     normalize_calendar_font_scale,
     remove_component_panel_geometry,
@@ -39,7 +39,14 @@ from deskcal.core.sync.gist_provider import GistSyncProvider
 from deskcal.services.sync_manager import SyncManager
 from deskcal.ui.config_panel.config_window import ConfigWindow
 from deskcal.ui.desktop_overlay.calendar_grid import COLS, ROWS, CalendarGrid
-from deskcal.ui.desktop_overlay.component_panel import ComponentPanel, retire_component
+from deskcal.ui.desktop_overlay.component_panel import (
+    DEFAULT_COMPONENT_WIDTH,
+    DESKTOP_MARGIN,
+    MIN_COMPONENT_WIDTH,
+    ComponentPanel,
+    default_component_geometry,
+    retire_component,
+)
 from deskcal.ui.desktop_overlay.desktop_panel import DesktopPanel
 from deskcal.ui.desktop_overlay.sidebar_todo import SidebarTodo
 from deskcal.ui.desktop_overlay.widgets.registry import MAIN_PANEL_ID, WIDGET_DEFINITIONS, WidgetConfigStore, WidgetInstanceConfig
@@ -47,7 +54,12 @@ from deskcal.ui.desktop_overlay.widgets.schedule_widget import ScheduleWidget
 from deskcal.ui.onboarding.guided_tour import GuidedTourOverlay, TOUR_VERSION
 from deskcal.ui.style_utils import make_scroll_area_transparent
 from deskcal.utils import crypto
-from deskcal.utils.monitor import compute_monitor_signature, compute_screen_signature, describe_screen
+from deskcal.utils.monitor import (
+    compute_monitor_signature,
+    compute_screen_signature,
+    describe_screen,
+    screen_layout_signature,
+)
 
 DEFAULT_LEFT_AREA_WIDTH = 388
 DEFAULT_LEFT_TOP_RATIO = 0.58
@@ -86,10 +98,10 @@ class OverlayWindow(DesktopPanel):
         self._calendar_screen_signature = ""
         self._calendar_screen_label = ""
         self._screen_signal_connected = False
-        self._restore_geometry()
-
         self._widget_store = WidgetConfigStore()
         self._widget_store.load()
+        self._restore_geometry()
+
         self._component_panels: dict[str, ComponentPanel] = {}
         self._retiring_panels: set[ComponentPanel] = set()
         self._config_window: Optional[ConfigWindow] = None
@@ -166,14 +178,25 @@ class OverlayWindow(DesktopPanel):
         self._monitor_signature = compute_monitor_signature()
         self._apply_saved_or_default_geometry()
 
-        # 插拔显示器时签名变了就换套记忆位置；不在这里反向保存，因为此时 Windows 往往已经
-        # 把窗口强制挪走，保存动作仍然只发生在 set_locked/closeEvent 里。
+        # Qt may already have moved a window off a disconnected screen. Restore
+        # the new layout without saving those interim coordinates to the old one.
         app = QGuiApplication.instance()
         self._screen_change_timer = QTimer(self)
         self._screen_change_timer.setSingleShot(True)
         self._screen_change_timer.timeout.connect(self._on_monitor_signature_maybe_changed)
-        app.screenAdded.connect(lambda _screen: self._screen_change_timer.start(500))
-        app.screenRemoved.connect(lambda _screen: self._screen_change_timer.start(500))
+        app.screenAdded.connect(self._queue_monitor_update)
+        app.screenRemoved.connect(self._queue_monitor_update)
+        if sys.platform == "darwin":
+            app.primaryScreenChanged.connect(self._queue_monitor_update)
+            app.screenAdded.connect(self._watch_screen_geometry)
+            for screen in app.screens():
+                self._watch_screen_geometry(screen)
+
+    def _watch_screen_geometry(self, screen) -> None:
+        screen.geometryChanged.connect(self._queue_monitor_update)
+
+    def _queue_monitor_update(self) -> None:
+        self._screen_change_timer.start(500)
 
     def _on_monitor_signature_maybe_changed(self) -> None:
         signature = compute_monitor_signature()
@@ -183,7 +206,7 @@ class OverlayWindow(DesktopPanel):
         self._apply_saved_or_default_geometry()
         self._refresh_calendar_font_for_current_screen()
         for panel in self._component_panels.values():
-            panel.restore_geometry()
+            self._restore_component_geometry(panel)
 
     def _current_screen(self):
         return QGuiApplication.screenAt(self.frameGeometry().center()) or self.screen()
@@ -220,7 +243,47 @@ class OverlayWindow(DesktopPanel):
         self._calendar.set_scroll_sensitivity(value)
 
     def _apply_saved_or_default_geometry(self) -> None:
-        saved = load_window_geometry(self._monitor_signature)
+        profiles, components = list_desktop_layouts()
+        saved = profiles.get(self._monitor_signature)
+        self._use_saved_layout = True
+        self._fallback_layout_signature = None
+        available = None
+        if sys.platform == "darwin":
+            primary = QGuiApplication.primaryScreen()
+            available = primary.availableGeometry()
+            primary_signature = screen_layout_signature(primary)
+            if (
+                saved is not None
+                and "|" in self._monitor_signature
+                and self._is_legacy_overlapping_layout(saved, components, available)
+            ):
+                self._use_saved_layout = False
+                saved = None
+            if saved is None:
+                # Reuse one complete layout from the same primary screen when
+                # the external display combination has never been saved.
+                compatible = (
+                    signature for signature in reversed(profiles)
+                    if signature not in (primary_signature, self._monitor_signature)
+                    and primary_signature in signature.split("|")
+                )
+                for signature in (primary_signature, *compatible):
+                    profile = profiles.get(signature)
+                    if profile is None:
+                        continue
+                    candidate = self._saved_geometry(profile)
+                    if not available.contains(candidate):
+                        continue
+                    if not self._use_saved_layout and any(
+                        candidate.intersects(QRect(*panel_profiles[signature]))
+                        for panel_id, panel_profiles in components.items()
+                        if panel_id in self._widget_store.component_panels and signature in panel_profiles
+                    ):
+                        continue
+                    saved = profile
+                    self._fallback_layout_signature = signature
+                    break
+
         if saved is not None:
             legacy_left_width = (
                 saved.get("widget_area_width", 200) + saved.get("sidebar_width", 180) + GAP
@@ -230,30 +293,59 @@ class OverlayWindow(DesktopPanel):
             self._left_top_ratio = min(0.9, max(0.1, ratio)) if isinstance(ratio, (int, float)) else DEFAULT_LEFT_TOP_RATIO
             self._left_split_manual = bool(saved.get("left_split_manual", False))
 
-            width = max(saved["width"], MIN_WINDOW_WIDTH)
-            height = max(saved["height"], MIN_WINDOW_HEIGHT)
-            candidate = QRect(saved["x"], saved["y"], width, height)
+            candidate = self._saved_geometry(saved)
             on_screen = any(
                 screen.availableGeometry().intersects(candidate) for screen in QGuiApplication.screens()
             )
-            if hasattr(self, "_left_container"):
-                self.set_left_area_width(self._left_area_width)
-                self._apply_left_split()
             if on_screen:
                 self.setGeometry(candidate)
+                if hasattr(self, "_left_container"):
+                    self.set_left_area_width(self._left_area_width)
+                    self._apply_left_split()
                 return
-        if sys.platform == "darwin":
-            available = QGuiApplication.primaryScreen().availableGeometry()
-            width = max(MIN_WINDOW_WIDTH, min(1100, available.width() - 24))
-            height = max(MIN_WINDOW_HEIGHT, min(700, available.height() - 24))
-            self.setGeometry(
-                available.x() + (available.width() - width) // 2,
-                available.y() + available.height() - height - 12,
-                width,
-                height,
-            )
+        if available is not None:
+            component_space = available.width() - MIN_WINDOW_WIDTH - 3 * DESKTOP_MARGIN
+            if self._widget_store.component_panels and component_space >= MIN_COMPONENT_WIDTH:
+                # Leave room for an independent panel to the left of the calendar.
+                reserve = min(DEFAULT_COMPONENT_WIDTH, component_space) + 2 * DESKTOP_MARGIN
+                available.adjust(reserve, 0, 0, 0)
+            self.setGeometry(self._default_calendar_geometry(available))
         else:
             self.resize(1100, 700)
+
+    def _is_legacy_overlapping_layout(self, profile: dict, components: dict, available: QRect) -> bool:
+        calendar = self._saved_geometry(profile)
+        if "layout_version" in profile or calendar != self._default_calendar_geometry(available):
+            return False
+
+        overlaps = False
+        for index, panel_id in enumerate(self._widget_store.component_panels):
+            saved = components.get(panel_id, {}).get(self._monitor_signature)
+            if saved is None:
+                continue
+            panel = QRect(*saved)
+            if panel != default_component_geometry(calendar, available, index):
+                return False
+            overlaps = overlaps or calendar.intersects(panel)
+        return overlaps
+
+    @staticmethod
+    def _default_calendar_geometry(available: QRect) -> QRect:
+        width = max(MIN_WINDOW_WIDTH, min(1100, available.width() - 2 * DESKTOP_MARGIN))
+        height = max(MIN_WINDOW_HEIGHT, min(700, available.height() - 2 * DESKTOP_MARGIN))
+        return QRect(
+            available.x() + (available.width() - width) // 2,
+            available.bottom() + 1 - height - DESKTOP_MARGIN,
+            width,
+            height,
+        )
+
+    @staticmethod
+    def _saved_geometry(profile: dict) -> QRect:
+        return QRect(
+            profile["x"], profile["y"],
+            max(profile["width"], MIN_WINDOW_WIDTH), max(profile["height"], MIN_WINDOW_HEIGHT),
+        )
 
     def persist_geometry(self, *, include_components: bool = False) -> None:
         geo = self.geometry()
@@ -409,6 +501,7 @@ class OverlayWindow(DesktopPanel):
             panel = self._component_panels.get(panel_id)
             if panel is None:
                 panel = ComponentPanel(panel_id, name, self, index)
+                self._restore_component_geometry(panel)
                 self._component_panels[panel_id] = panel
                 panel.render_components(self._widget_store.enabled_items(panel_id), self._create_widget)
                 panel.setVisible(self.isVisible())
@@ -418,7 +511,14 @@ class OverlayWindow(DesktopPanel):
                 panel.setWindowTitle(name)
                 panel.render_components(self._widget_store.enabled_items(panel_id), self._create_widget)
 
+    def _restore_component_geometry(self, panel: ComponentPanel) -> None:
+        panel.restore_geometry(
+            self._monitor_signature, self._fallback_layout_signature, use_saved_layout=self._use_saved_layout,
+        )
+
     def set_locked(self, locked: bool) -> None:
+        if locked and sys.platform == "darwin":
+            self._on_monitor_signature_maybe_changed()
         super().set_locked(locked)
         for panel in self._component_panels.values():
             panel.set_locked(locked)

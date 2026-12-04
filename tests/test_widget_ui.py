@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 from datetime import date, time
@@ -7,14 +8,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTime, pyqtSignal
-from PyQt6.QtGui import QContextMenuEvent, QHelpEvent, QMouseEvent, QWheelEvent
+from PyQt6.QtGui import QContextMenuEvent, QGuiApplication, QHelpEvent, QMouseEvent, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLabel, QMessageBox, QPushButton, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 from deskcal.ui.config_panel.config_window import ConfigWindow, SyncTab, UISettingsTab, WidgetsTab
 from deskcal.core.storage import (
     CALENDAR_INTERACTION_CLICK, CALENDAR_INTERACTION_SCROLL, TaskStore,
-    list_desktop_layouts, save_component_panel_geometry,
+    atomic_write_json, get_window_state_file, list_desktop_layouts,
+    save_component_panel_geometry, save_window_geometry,
 )
 from deskcal.core.models import DatedTask, Priority, RecurrenceRule, RecurrenceType
 from deskcal.core.schedule_models import CourseEntry, CourseResource, Term
@@ -41,9 +43,33 @@ from deskcal.utils import crypto
 
 
 @pytest.fixture(scope="module")
-def app():
+def qt_app():
     instance = QApplication.instance() or QApplication([])
-    yield instance
+    instance.setQuitOnLastWindowClosed(False)
+    return instance
+
+
+@pytest.fixture
+def app(qt_app):
+    yield qt_app
+    qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+
+@pytest.fixture
+def calendar_widget(app):
+    widgets = []
+
+    def create(widget_type, *args):
+        widget = widget_type(*args)
+        widgets.append(widget)
+        return widget
+
+    yield create
+    for widget in widgets:
+        widget.close()
+        widget.deleteLater()
+        app.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
 
 
 def test_today_cell_uses_red_border_without_changing_border_width(app):
@@ -224,6 +250,36 @@ def test_calendar_task_saves_details_and_reopens_for_the_clicked_date(app, tmp_p
     assert store.dated_tasks[task.id].end_time is None
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS calendar input")
+def test_macos_date_add_opens_on_first_click_and_right_click_does_nothing(app, tmp_path):
+    calendar = ClickCalendarView(TaskStore(tmp_path / "tasks.json"))
+    calendar.resize(1000, 720)
+    calendar.show()
+    try:
+        app.processEvents()
+        cell = next(cell for cell in calendar._day_cells if not cell._is_current_month)
+        QTest.mouseClick(cell, Qt.MouseButton.RightButton)
+        assert calendar._task_dialog is None
+
+        add = next(button for button in cell.findChildren(QPushButton) if button.text() == "+")
+        QTest.mouseClick(add, Qt.MouseButton.LeftButton)
+        dialog = calendar._task_dialog
+        assert dialog is not None and dialog.isVisible()
+        assert dialog._default_date == cell._day
+        assert dialog.windowModality() == Qt.WindowModality.NonModal
+
+        dialog._name_edit.setText("未保存")
+        QTest.mouseClick(add, Qt.MouseButton.LeftButton)
+        assert calendar._task_dialog is dialog
+        assert dialog._name_edit.text() == "未保存"
+        dialog.reject()
+        assert calendar._task_dialog is None
+    finally:
+        calendar.close()
+        calendar.deleteLater()
+        app.sendPostedEvents(calendar, QEvent.Type.DeferredDelete)
+
+
 def test_calendar_address_uses_full_card_width(app, tmp_path):
     day = date(2026, 12, 15)
     address = "2079 Natural History Building; 100 Noyes Laboratory"
@@ -285,6 +341,16 @@ def test_calendar_handle_reorders_only_one_date_without_rewriting_tasks(app, tmp
         store.load()
         assert store.calendar.tasks_for_day(day, [first, second]) == [second, first]
         assert store.calendar.tasks_for_day(next_day, [first, second]) == [first, second]
+        if sys.platform == "darwin":
+            context = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(4, 4))
+            edits = []
+            next_chip.editRequested.connect(lambda: edits.append(True))
+            QApplication.sendEvent(next_chip, context)
+            assert edits == []
+            QTest.mouseClick(next_chip._name_label, Qt.MouseButton.LeftButton)
+            popup = next_chip.findChild(TaskDetailsPopup)
+            assert [button.text() for button in popup.findChildren(QPushButton)] == ["编辑"]
+            assert store.calendar.order_for(day) == [second.id, first.id]
     finally:
         cell.close()
 
@@ -525,6 +591,98 @@ def test_component_panels_move_widgets_and_restore_independent_layout(app, tmp_p
         window.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop placement")
+def test_macos_display_change_reuses_primary_layout_and_restores_saved_dual_layout(app, tmp_path, monkeypatch):
+    class Display(QObject):
+        geometryChanged = pyqtSignal(QRect)
+
+        def __init__(self, geometry, scale):
+            super().__init__()
+            self.frame = geometry
+            self.scale = scale
+
+        def geometry(self):
+            return self.frame
+
+        def availableGeometry(self):
+            return self.frame.adjusted(0, 45, 0, -75)
+
+        def devicePixelRatio(self):
+            return self.scale
+
+    primary = Display(QRect(0, 0, 1512, 993), 2)
+    external = Display(QRect(0, -1440, 2560, 1440), 1)
+    screens = [primary]
+    monkeypatch.setattr(QGuiApplication, "screens", staticmethod(lambda: screens))
+    monkeypatch.setattr(QGuiApplication, "primaryScreen", staticmethod(lambda: primary))
+    monkeypatch.setenv("DESKTODO_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(crypto, "load_gist_token", lambda: None)
+    widgets = WidgetConfigStore()
+    widgets.load()
+    for index in range(len(widgets.items)):
+        widgets.set_enabled(index, False)
+    panel_id = widgets.create_panel("课表")
+    widgets.save()
+
+    single = "1512x993@0,0:2.00"
+    dual = single + "|2560x1440@0,-1440:1.00"
+    calendar_geometry = (372, 62, 1127, 827)
+    schedule_geometry = (16, 418, 340, 470)
+    save_window_geometry(single, *calendar_geometry, 260, 0.61, True)
+    save_component_panel_geometry(panel_id, single, list(schedule_geometry))
+    window = OverlayWindow(TaskStore())
+    panel = window._component_panels[panel_id]
+    try:
+        screens.append(external)
+        window._queue_monitor_update()
+        assert window._screen_change_timer.isActive()
+        window._screen_change_timer.stop()
+        window._screen_change_timer.timeout.emit()
+        assert window._monitor_signature == dual
+        assert window.geometry() == QRect(*calendar_geometry)
+        assert panel.geometry() == QRect(*schedule_geometry)
+        assert not window.geometry().intersects(panel.geometry())
+
+        profiles, panel_profiles = list_desktop_layouts()
+        profiles[dual] = {"x": 206, "y": 206, "width": 1100, "height": 700}
+        panel_profiles[panel_id][dual] = [12, 466, 320, 440]
+        atomic_write_json(get_window_state_file(), {"profiles": profiles, "component_panels": panel_profiles})
+        screens.pop()
+        window._on_monitor_signature_maybe_changed()
+        screens.append(external)
+        window._on_monitor_signature_maybe_changed()
+        assert window.geometry() == QRect(*calendar_geometry)
+        assert panel.geometry() == QRect(*schedule_geometry)
+
+        external_geometry = (16, -600, 340, 470)
+        panel.setGeometry(*external_geometry)
+        window.persist_all_geometry()
+        screens.pop()
+        window._on_monitor_signature_maybe_changed()
+        assert panel.geometry() == QRect(*schedule_geometry)
+        screens.append(external)
+        window._on_monitor_signature_maybe_changed()
+        assert panel.geometry() == QRect(*external_geometry)
+        assert window.geometry() == QRect(*calendar_geometry)
+
+        external.frame.moveTo(-2560, 0)
+        primary.geometryChanged.emit(primary.frame)
+        assert window._screen_change_timer.isActive()
+        window._screen_change_timer.stop()
+        window._screen_change_timer.timeout.emit()
+        assert window._monitor_signature == single + "|2560x1440@-2560,0:1.00"
+        assert window.geometry() == QRect(*calendar_geometry)
+        assert panel.geometry() == QRect(*schedule_geometry)
+        _, panel_profiles = list_desktop_layouts()
+        assert panel_profiles[panel_id][dual] == list(external_geometry)
+    finally:
+        window.close()
+        panel.deleteLater()
+        app.sendPostedEvents(panel, QEvent.Type.DeferredDelete)
+        window.deleteLater()
+        app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
 def test_desktop_course_tooltip_and_named_resource_popup(app, tmp_path, monkeypatch):
     monkeypatch.setenv("DESKTODO_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("APPDATA", str(tmp_path))
@@ -705,8 +863,9 @@ def test_settings_navigation_keeps_sync_actions_available_at_minimum_size(app, t
         window.close()
 
 
-def test_scroll_month_section_contains_only_its_own_dates(app, tmp_path):
-    section = ScrollMonthSection(
+def test_scroll_month_section_contains_only_its_own_dates(calendar_widget, tmp_path):
+    section = calendar_widget(
+        ScrollMonthSection,
         2026,
         10,
         TaskStore(file_path=tmp_path / "tasks.json"),
@@ -720,8 +879,8 @@ def test_scroll_month_section_contains_only_its_own_dates(app, tmp_path):
     assert [cell._day for cell in section._day_cells] == [date(2026, 10, day) for day in range(1, 32)]
 
 
-def test_calendar_grid_switches_without_replacing_click_mode(app, tmp_path):
-    calendar = CalendarGrid(TaskStore(file_path=tmp_path / "tasks.json"))
+def test_calendar_grid_switches_without_replacing_click_mode(calendar_widget, tmp_path):
+    calendar = calendar_widget(CalendarGrid, TaskStore(file_path=tmp_path / "tasks.json"))
     click_view = calendar._click_view
 
     calendar.set_interaction_mode(CALENDAR_INTERACTION_SCROLL)
@@ -737,10 +896,10 @@ def test_scroll_month_offsets_cross_year_boundaries():
     assert shifted_month(2026, 12, 1) == (2027, 1)
 
 
-def test_scroll_calendar_row_height_fits_platform_layout(app, tmp_path):
+def test_scroll_calendar_row_height_fits_platform_layout(app, calendar_widget, tmp_path):
     store = TaskStore(file_path=tmp_path / "tasks.json")
-    click_view = ClickCalendarView(store)
-    scroll_view = ScrollCalendarView(store)
+    click_view = calendar_widget(ClickCalendarView, store)
+    scroll_view = calendar_widget(ScrollCalendarView, store)
     for view in (click_view, scroll_view):
         view.resize(1000, 900)
         view.show()
@@ -759,8 +918,8 @@ def test_scroll_calendar_row_height_fits_platform_layout(app, tmp_path):
     assert all(cell.height() == scroll_view._row_height for cell in scroll_view._sections[0]._day_cells)
 
 
-def test_scroll_calendar_keeps_constant_spacing_when_prepending(app, tmp_path):
-    scroll_view = ScrollCalendarView(TaskStore(file_path=tmp_path / "tasks.json"))
+def test_scroll_calendar_keeps_constant_spacing_when_prepending(app, calendar_widget, tmp_path):
+    scroll_view = calendar_widget(ScrollCalendarView, TaskStore(file_path=tmp_path / "tasks.json"))
     scroll_view.resize(1000, 900)
     scroll_view.show()
     for _ in range(10):
@@ -782,8 +941,8 @@ def test_scroll_calendar_keeps_constant_spacing_when_prepending(app, tmp_path):
     assert scroll_view._scroll_area.verticalScrollBar().value() == old_first.y()
 
 
-def test_scroll_month_height_does_not_clip_last_row_border(app, tmp_path):
-    scroll_view = ScrollCalendarView(TaskStore(file_path=tmp_path / "tasks.json"))
+def test_scroll_month_height_does_not_clip_last_row_border(app, calendar_widget, tmp_path):
+    scroll_view = calendar_widget(ScrollCalendarView, TaskStore(file_path=tmp_path / "tasks.json"))
     scroll_view.resize(1000, 900)
     scroll_view.show()
     for _ in range(10):
@@ -794,7 +953,7 @@ def test_scroll_month_height_does_not_clip_last_row_border(app, tmp_path):
     assert all(section.height() >= section._layout.sizeHint().height() for section in scroll_view._sections)
 
 
-def test_scroll_sensitivity_scales_wheel_distance(app, tmp_path):
+def test_scroll_sensitivity_scales_wheel_distance(app, calendar_widget, tmp_path):
     class WheelEvent:
         def __init__(self):
             self.accepted = False
@@ -808,7 +967,7 @@ def test_scroll_sensitivity_scales_wheel_distance(app, tmp_path):
         def accept(self):
             self.accepted = True
 
-    scroll_view = ScrollCalendarView(TaskStore(file_path=tmp_path / "tasks.json"))
+    scroll_view = calendar_widget(ScrollCalendarView, TaskStore(file_path=tmp_path / "tasks.json"))
     scroll_view.resize(1000, 900)
     scroll_view.show()
     for _ in range(10):
@@ -824,8 +983,8 @@ def test_scroll_sensitivity_scales_wheel_distance(app, tmp_path):
     assert event.accepted
 
 
-def test_wheel_over_inner_task_area_always_scrolls_outer_calendar(app, tmp_path):
-    scroll_view = ScrollCalendarView(TaskStore(file_path=tmp_path / "tasks.json"))
+def test_wheel_over_inner_task_area_always_scrolls_outer_calendar(app, calendar_widget, tmp_path):
+    scroll_view = calendar_widget(ScrollCalendarView, TaskStore(file_path=tmp_path / "tasks.json"))
     scroll_view.resize(1000, 900)
     scroll_view.show()
     for _ in range(10):
@@ -852,8 +1011,8 @@ def test_wheel_over_inner_task_area_always_scrolls_outer_calendar(app, tmp_path)
     assert event.isAccepted()
 
 
-def test_scroll_calendar_resizes_in_place_and_keeps_centered_month(app, tmp_path):
-    scroll_view = ScrollCalendarView(TaskStore(file_path=tmp_path / "tasks.json"))
+def test_scroll_calendar_resizes_in_place_and_keeps_centered_month(app, calendar_widget, tmp_path):
+    scroll_view = calendar_widget(ScrollCalendarView, TaskStore(file_path=tmp_path / "tasks.json"))
     scroll_view.resize(1000, 700)
     scroll_view.show()
     for _ in range(10):
@@ -873,7 +1032,7 @@ def test_scroll_calendar_resizes_in_place_and_keeps_centered_month(app, tmp_path
     assert resized_cell_ids == original_cell_ids
 
 
-def test_scroll_calendar_returns_to_current_month_after_inactivity(app, tmp_path):
+def test_scroll_calendar_returns_to_current_month_after_inactivity(app, calendar_widget, tmp_path):
     class WheelEvent:
         def pixelDelta(self):
             return QPoint(0, -100)
@@ -884,7 +1043,7 @@ def test_scroll_calendar_returns_to_current_month_after_inactivity(app, tmp_path
         def accept(self):
             pass
 
-    scroll_view = ScrollCalendarView(TaskStore(file_path=tmp_path / "tasks.json"))
+    scroll_view = calendar_widget(ScrollCalendarView, TaskStore(file_path=tmp_path / "tasks.json"))
     scroll_view.resize(1000, 900)
     scroll_view.show()
     for _ in range(10):

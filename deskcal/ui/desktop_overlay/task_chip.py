@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import sys
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QWidget
 
@@ -93,7 +95,8 @@ class TaskChipWidget(QWidget):
 
     def contextMenuEvent(self, event) -> None:
         event.accept()
-        self.editRequested.emit()
+        if sys.platform != "darwin" or not self._is_calendar_task:
+            self.editRequested.emit()
 
     def keyPressEvent(self, event) -> None:
         if self._is_calendar_task and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):

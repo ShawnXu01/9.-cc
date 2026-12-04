@@ -14,7 +14,7 @@ from deskcal.core.models import DatedTask, RecurrenceType
 from deskcal.ui.dialogs.anchored_card import AnchoredCard
 
 if sys.platform == "darwin":
-    from AppKit import NSEvent, NSEventMaskLeftMouseDown, NSEventMaskOtherMouseDown, NSEventMaskRightMouseDown
+    from AppKit import NSEvent, NSEventMaskLeftMouseDown
 
 
 class TaskDetailsPopup(AnchoredCard):
@@ -73,9 +73,8 @@ class TaskDetailsPopup(AnchoredCard):
         super().showEvent(event)
         QApplication.instance().installEventFilter(self)
         if sys.platform == "darwin" and QGuiApplication.platformName() == "cocoa":
-            mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
             self._outside_click_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
-                mask, lambda _event: self.close(),
+                NSEventMaskLeftMouseDown, lambda _event: self.close(),
             )
 
     def hideEvent(self, event) -> None:
@@ -87,6 +86,11 @@ class TaskDetailsPopup(AnchoredCard):
 
     def eventFilter(self, watched, event) -> bool:
         kind = event.type()
+        if (
+            sys.platform == "darwin" and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
+            and event.button() != Qt.MouseButton.LeftButton
+        ):
+            return False
         if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel):
             if isinstance(watched, QWidget) and watched.window() is not self:
                 self.close()

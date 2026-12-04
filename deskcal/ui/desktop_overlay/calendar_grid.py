@@ -6,7 +6,8 @@ import sys
 from datetime import date, timedelta
 from typing import Callable
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QTimer, Qt
+from PyQt6.QtCore import QPoint, QRect, QTimer, Qt
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -17,6 +18,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -61,6 +63,35 @@ def scaled_font_size(base_size: int, scale: int) -> int:
     return max(1, round(base_size * normalize_calendar_font_scale(scale) / 100))
 
 
+class CalendarScrollBar(QScrollBar):
+    def __init__(self, on_wheel: Callable):
+        super().__init__(Qt.Orientation.Vertical)
+        self._on_wheel = on_wheel
+
+    def wheelEvent(self, event) -> None:
+        self._on_wheel(event)
+
+
+class CalendarScrollArea(QScrollArea):
+    def __init__(self, on_wheel: Callable | None = None, on_background_click: Callable | None = None):
+        self._on_wheel = on_wheel
+        self._on_background_click = on_background_click
+        super().__init__()
+
+    def mousePressEvent(self, event) -> None:
+        if self._on_background_click is not None and event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self._on_background_click()
+        else:
+            super().mousePressEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        if self._on_wheel is None:
+            super().wheelEvent(event)
+        else:
+            self._on_wheel(event)
+
+
 class DayCellWidget(QFrame):
     """单个日期格子：日期数字 + 当天命中任务的可滚动列表。"""
 
@@ -81,7 +112,6 @@ class DayCellWidget(QFrame):
         self._on_create_requested = on_create_requested
         self._on_jump_to_month = on_jump_to_month
         self._font_scale = font_scale
-        self._on_scroll_requested = on_scroll_requested
 
         self.setObjectName("dayCell")
         self.setFrameShape(QFrame.Shape.Box)
@@ -135,12 +165,14 @@ class DayCellWidget(QFrame):
         lunar_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header_row.addWidget(lunar_label, 1)
 
-        if is_current_month:
+        if is_current_month or sys.platform == "darwin":
             add_button = QPushButton("+")
             add_button.setAccessibleName(f"在 {day.isoformat()} 新建日程")
             add_button.setToolTip("新建日程")
             add_button.setCursor(Qt.CursorShape.PointingHandCursor)
             button_size = scaled_font_size(BASE_DATE_SIZE + 3, font_scale)
+            if sys.platform == "darwin":
+                button_size = max(20, button_size)
             add_button.setFixedSize(button_size, button_size)
             add_button.setStyleSheet(
                 "QPushButton { color: #dddddd; background: transparent; padding: 0; border: none; "
@@ -153,7 +185,11 @@ class DayCellWidget(QFrame):
         layout.addLayout(header_row)
 
         self._store: TaskStore | None = None
-        scroll_area = QScrollArea()
+        scroll_area = CalendarScrollArea(
+            on_scroll_requested, None if is_current_month else lambda: on_jump_to_month(day),
+        )
+        if on_scroll_requested is not None:
+            scroll_area.setVerticalScrollBar(CalendarScrollBar(on_scroll_requested))
         self._task_list = DayTaskList(scroll_area)
         self._task_list.orderChanged.connect(self._save_order)
         scroll_area.setWidget(self._task_list)
@@ -163,23 +199,10 @@ class DayCellWidget(QFrame):
         make_scroll_area_transparent(scroll_area)
         layout.addWidget(scroll_area, 1)
 
-        if on_scroll_requested is not None or not is_current_month:
-            scroll_area.viewport().installEventFilter(self)
-
         if not is_current_month:
             effect = QGraphicsOpacityEffect(self)
             effect.setOpacity(0.45)
             self.setGraphicsEffect(effect)
-
-    def eventFilter(self, watched, event) -> bool:
-        if self._on_scroll_requested is not None and event.type() == QEvent.Type.Wheel:
-            self._on_scroll_requested(event)
-            return True
-        if not self._is_current_month and event.type() == QEvent.Type.MouseButtonPress:
-            if event.button() == Qt.MouseButton.LeftButton:
-                self._on_jump_to_month(self._day)
-                return True
-        return super().eventFilter(watched, event)
 
     def mousePressEvent(self, event) -> None:
         if not self._is_current_month and event.button() == Qt.MouseButton.LeftButton:
@@ -218,6 +241,8 @@ class DayCellWidget(QFrame):
 
     def contextMenuEvent(self, event) -> None:
         event.accept()
+        if sys.platform == "darwin":
+            return
         if self._store is None or not self._store.calendar.order_for(self._day):
             self._request_create()
             return
@@ -235,12 +260,62 @@ class DayCellWidget(QFrame):
         self._on_create_requested(self._day)
 
 
-class ClickCalendarView(QWidget):
-    """月历主体：含 年月Header(上月/下月) + 星期表头 + 6x7 格子。"""
+class CalendarView(QWidget):
+    """Own the editor lifetime for either calendar view."""
 
     def __init__(self, store: TaskStore, parent=None):
         super().__init__(parent)
         self._store = store
+        self._task_dialog: TaskDialog | None = None
+
+    def _open_create_dialog(self, day: date) -> None:
+        self._open_task_dialog(day)
+
+    def _open_edit_dialog(self, task: DatedTask, day: date) -> None:
+        self._open_task_dialog(day, task)
+
+    def _open_task_dialog(self, day: date, task: DatedTask | None = None) -> None:
+        if self._task_dialog is not None:
+            self._focus_task_dialog(self._task_dialog)
+            return
+
+        dialog = TaskDialog(self._store, existing_task=task, default_date=day, parent=self)
+        if sys.platform != "darwin":
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.render()
+            return
+
+        def finished(result: int) -> None:
+            self._task_dialog = None
+            if result == QDialog.DialogCode.Accepted:
+                self.render()
+
+        self._task_dialog = dialog
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(finished)
+        dialog.show()
+        self._focus_task_dialog(dialog)
+
+    def _focus_task_dialog(self, dialog: TaskDialog) -> None:
+        if QGuiApplication.platformName() == "cocoa":
+            from deskcal.ui.desktop_overlay.macos_window import focus_task_editor
+
+            def focus() -> None:
+                if self._task_dialog is dialog and dialog.isVisible():
+                    focus_task_editor(dialog)
+
+            # Finish dispatching the mouse release before transferring focus.
+            QTimer.singleShot(0, focus)
+        else:
+            dialog.raise_()
+            dialog.activateWindow()
+
+
+class ClickCalendarView(CalendarView):
+    """月历主体：含 年月Header(上月/下月) + 星期表头 + 6x7 格子。"""
+
+    def __init__(self, store: TaskStore, parent=None):
+        super().__init__(store, parent)
         today = date.today()
         self._year = today.year
         self._month = today.month
@@ -326,16 +401,6 @@ class ClickCalendarView(QWidget):
         self._year = day.year
         self._month = day.month
         self.render()
-
-    def _open_create_dialog(self, day: date) -> None:
-        dialog = TaskDialog(self._store, default_date=day, parent=self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.render()
-
-    def _open_edit_dialog(self, task: DatedTask, day: date) -> None:
-        dialog = TaskDialog(self._store, existing_task=task, default_date=day, parent=self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.render()
 
     def render(self) -> None:
         self._title_label.setText(f"{self._year}年{self._month}月")
@@ -601,7 +666,7 @@ class ScrollMonthSection(QWidget):
         )
 
 
-class ScrollCalendarView(QWidget):
+class ScrollCalendarView(CalendarView):
     """按像素连续滚动、按月份独立分块的方案 B 月历。"""
 
     _EDGE_THRESHOLD = 180
@@ -615,8 +680,7 @@ class ScrollCalendarView(QWidget):
         scroll_sensitivity: int = DEFAULT_CALENDAR_SCROLL_SENSITIVITY,
         parent=None,
     ):
-        super().__init__(parent)
-        self._store = store
+        super().__init__(store, parent)
         self._font_scale = normalize_calendar_font_scale(font_scale)
         self._scroll_sensitivity = normalize_calendar_scroll_sensitivity(scroll_sensitivity)
         self._wheel_remainder = 0.0
@@ -651,7 +715,7 @@ class ScrollCalendarView(QWidget):
             self._weekday_labels.append(label)
         layout.addWidget(self._weekday_widget)
 
-        self._scroll_area = QScrollArea()
+        self._scroll_area = CalendarScrollArea(self._scroll_by_wheel)
         self._scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll_area.setWidgetResizable(True)
@@ -663,7 +727,6 @@ class ScrollCalendarView(QWidget):
         self._content_layout.setSpacing(14)
         self._content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._scroll_area.setWidget(self._content)
-        self._scroll_area.viewport().installEventFilter(self)
         layout.addWidget(self._scroll_area, 1)
 
         for offset in range(-2, 4):
@@ -695,16 +758,10 @@ class ScrollCalendarView(QWidget):
             defer_render,
         )
 
-    def _install_wheel_forwarding(self, root: QWidget) -> None:
-        root.installEventFilter(self)
-        for child in root.findChildren(QWidget):
-            child.installEventFilter(self)
-
     def _append_section(self, year: int, month: int) -> None:
         section = self._new_section(year, month)
         self._content_layout.addWidget(section)
         self._sections.append(section)
-        self._install_wheel_forwarding(section)
 
     def _apply_static_font_styles(self) -> None:
         weekday_size = scaled_font_size(BASE_WEEKDAY_SIZE, self._font_scale)
@@ -775,15 +832,6 @@ class ScrollCalendarView(QWidget):
         bar = self._scroll_area.verticalScrollBar()
         target_value = section.y() + section.height() // 2 - self._scroll_area.viewport().height() // 2
         bar.setValue(max(bar.minimum(), min(bar.maximum(), target_value)))
-
-    def eventFilter(self, watched, event) -> bool:
-        is_calendar_child = watched is self._scroll_area.viewport() or (
-            isinstance(watched, QWidget) and self._content.isAncestorOf(watched)
-        )
-        if is_calendar_child and event.type() == QEvent.Type.Wheel:
-            self._scroll_by_wheel(event)
-            return True
-        return super().eventFilter(watched, event)
 
     def set_scroll_sensitivity(self, value: int) -> None:
         self._scroll_sensitivity = normalize_calendar_scroll_sensitivity(value)
@@ -871,7 +919,6 @@ class ScrollCalendarView(QWidget):
         if not section.build_render_batch(self._PREFETCH_BATCH_SIZE):
             QTimer.singleShot(0, self._build_prefetch_batch)
             return
-        self._install_wheel_forwarding(section)
         if self._pending_direction == "before":
             self._finish_prefetch_before(section)
         else:
@@ -946,7 +993,6 @@ class ScrollCalendarView(QWidget):
         self._apply_static_font_styles()
         for section in self._sections:
             section.set_font_scale(normalized)
-            self._install_wheel_forwarding(section)
 
         def restore_center() -> None:
             target = next((section for section in self._sections if section.key == centered_key), None)
@@ -956,20 +1002,9 @@ class ScrollCalendarView(QWidget):
 
         QTimer.singleShot(0, restore_center)
 
-    def _open_create_dialog(self, day: date) -> None:
-        dialog = TaskDialog(self._store, default_date=day, parent=self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.render()
-
-    def _open_edit_dialog(self, task: DatedTask, day: date) -> None:
-        dialog = TaskDialog(self._store, existing_task=task, default_date=day, parent=self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.render()
-
     def render(self) -> None:
         for section in self._sections:
             section.render()
-            self._install_wheel_forwarding(section)
         QTimer.singleShot(0, self._update_section_opacity)
 
     def tour_target_cell(self) -> DayCellWidget | None:

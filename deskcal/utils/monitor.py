@@ -22,13 +22,14 @@ def describe_screen(screen) -> str:
     )
 
 
+def screen_layout_signature(screen) -> str:
+    geometry = screen.geometry()
+    return (
+        f"{geometry.width()}x{geometry.height()}@{geometry.x()},{geometry.y()}"
+        f":{screen.devicePixelRatio():.2f}"
+    )
+
+
 def compute_monitor_signature() -> str:
     """按当前所有显示器的分辨率+位置+缩放比拼成一个签名，组合不变签名就不变。"""
-    parts = []
-    for screen in QGuiApplication.screens():
-        geometry = screen.geometry()
-        parts.append(
-            f"{geometry.width()}x{geometry.height()}@{geometry.x()},{geometry.y()}"
-            f":{screen.devicePixelRatio():.2f}"
-        )
-    return "|".join(sorted(parts))
+    return "|".join(sorted(screen_layout_signature(screen) for screen in QGuiApplication.screens()))

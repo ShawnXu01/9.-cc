@@ -206,6 +206,8 @@ def save_window_geometry(
         "left_top_ratio": left_top_ratio,
         "left_split_manual": left_split_manual,
     }
+    if sys.platform == "darwin":
+        payload["profiles"][signature]["layout_version"] = 2
     if component_geometries:
         panels = payload.setdefault("component_panels", {})
         for panel_id, geometry in component_geometries.items():
