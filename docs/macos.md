@@ -2,9 +2,9 @@
 
 ## 安装与启动
 
-1. 从 [macOS 2.1 修订版发布页](https://github.com/ShawnXu01/DeskToDo/releases/tag/v2.1-macos-r2) 下载 `DeskToDo-2.1-macOS-arm64.dmg`。
+1. 从 [macOS 2.1 最新发布页](https://github.com/ShawnXu01/DeskToDo/releases/tag/v2.1-macos-r3) 下载 `DeskToDo-2.1-macOS-arm64.dmg`。
 2. 打开磁盘映像，将 `DeskToDo.app` 拖入「应用程序」，然后推出磁盘映像。
-3. 从「应用程序」打开 DeskToDo。应用首次启动时显示配置向导。菜单栏图标提供打开设置、锁定位置、临时隐藏和退出等操作。
+3. 从「应用程序」打开 DeskToDo。应用首次启动时显示配置向导。单击菜单栏的 DeskToDo 图标打开菜单，再选择「打开设置面板」进入设置。菜单也提供锁定位置、临时隐藏和退出等操作。
 
 安装包适用于 Apple 芯片 Mac，要求 macOS 13 或更新版本，内置运行环境。当前构建为本地签名，尚未经过 Apple 公证。首次打开时若系统提示无法验证开发者，请先确认来源，并参照 [Apple 的说明](https://support.apple.com/zh-cn/102445)。
 

@@ -8,9 +8,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTime, pyqtSignal
-from PyQt6.QtGui import QContextMenuEvent, QGuiApplication, QHelpEvent, QMouseEvent, QWheelEvent
+from PyQt6.QtGui import QColor, QContextMenuEvent, QGuiApplication, QHelpEvent, QMouseEvent, QPalette, QWheelEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLabel, QMessageBox, QPushButton, QScrollArea, QToolTip, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLabel, QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon, QToolTip, QVBoxLayout, QWidget
 
 from deskcal.ui.config_panel.config_window import ConfigWindow, SyncTab, UISettingsTab, WidgetsTab
 from deskcal.core.storage import (
@@ -40,6 +40,7 @@ from deskcal.ui.desktop_overlay.widgets import weather_widget
 from deskcal.ui.dialogs.task_dialog import TaskDialog
 from deskcal.ui.schedule.course_resource import CourseResourcePopup
 from deskcal.ui.schedule.schedule_settings import CourseEditDialog
+from deskcal.tray import tray_icon
 from deskcal.utils import crypto
 
 
@@ -79,6 +80,95 @@ def test_today_cell_uses_red_border_without_changing_border_width(app):
 
     assert "QFrame#dayCell { border: 2px solid #e53935; }" in today_cell.styleSheet()
     assert "QFrame#dayCell { border: 2px solid rgba(255, 255, 255, 160); }" in regular_cell.styleSheet()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS menu bar behavior")
+def test_menu_bar_opens_settings_only_from_menu_and_can_restore_hidden_panels(app, monkeypatch):
+    class Window(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.settings_count = 0
+            self.tour_count = 0
+
+        def open_config_panel(self):
+            self.settings_count += 1
+
+        def start_guided_tour(self):
+            assert self.isVisible()
+            self.tour_count += 1
+
+        def set_tour_tray_hint_callback(self, callback):
+            pass
+
+        def set_locked(self, locked):
+            pass
+
+    window = Window()
+    window.show()
+    tray = tray_icon.TrayIcon(window, parent=window)
+    try:
+        actions = {action.text(): action for action in tray.contextMenu().actions()}
+        assert "显示桌面面板" not in actions
+        tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+        assert window.settings_count == 0
+        actions["打开设置面板"].trigger()
+        assert window.settings_count == 1
+
+        hide = actions[tray_icon.HIDE_LABEL]
+        hide.trigger()
+        assert not window.isVisible()
+        assert hide.text() == "提前结束隐藏"
+        assert tray._hide_timer.interval() == 15_000
+        hide.trigger()
+        assert window.isVisible()
+        assert not tray._hide_timer.isActive()
+        assert hide.text() == tray_icon.HIDE_LABEL
+
+        hide.trigger()
+        actions["重新查看使用引导"].trigger()
+        assert window.isVisible() and window.tour_count == 1
+
+        monkeypatch.setattr(tray_icon, "HIDE_DURATION_MS", 10)
+        hide.trigger()
+        QTest.qWait(50)
+        assert window.isVisible()
+        assert hide.text() == tray_icon.HIDE_LABEL
+    finally:
+        window.close()
+        window.deleteLater()
+        app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
+def test_calendar_task_area_keeps_panel_transparency(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("DESKTODO_DATA_DIR", str(tmp_path))
+    day = date(2026, 12, 4)
+    task = DatedTask.create("示例日程", Priority.RED, RecurrenceRule(RecurrenceType.ONCE, day))
+    panel = DesktopPanel()
+    panel.set_background_opacity(136)
+    cell = DayCellWidget(day, True, False, 100, lambda *_: None, lambda *_: None)
+    cell.set_tasks([task], lambda *_: None, TaskStore(tmp_path / "tasks.json"))
+    QVBoxLayout(panel).addWidget(cell)
+    panel.resize(290, 165)
+    content = cell.findChild(QScrollArea).widget()
+    palette = content.palette()
+    palette.setColor(QPalette.ColorRole.Window, QColor("#303030"))
+    content.setPalette(palette)
+
+    panel.show()
+    try:
+        app.processEvents()
+        center = content.mapTo(panel, content.rect().center())
+        pixmap = panel.grab()
+        ratio = pixmap.devicePixelRatio()
+        image = pixmap.toImage()
+        blank_row = round(center.y() * ratio)
+        backing = image.pixelColor(round(4 * ratio), blank_row)
+        assert backing.alpha() == 136
+        assert image.pixelColor(round(center.x() * ratio), blank_row) == backing
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.sendPostedEvents(panel, QEvent.Type.DeferredDelete)
 
 
 def test_registered_widget_shortcut_opens_its_settings(app):
